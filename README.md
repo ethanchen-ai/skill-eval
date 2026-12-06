@@ -2,13 +2,16 @@
 
 **English** | [繁體中文](./README.zh-TW.md)
 
-Test whether your Agent Skill (`SKILL.md`) actually **reduces task failures, saves tokens, and runs faster** — by running local **Off vs. On** benchmarks on your own machine.
+Test whether your **workflow-oriented Agent Skill (`SKILL.md`)** actually **reduces task failures, saves tokens, and lets smaller models replace larger ones** — by running local **Off vs. On** benchmarks on your own machine.
 
 ![skill-eval concept](./assets/concept_eval.jpg)
 
 ## What It Does
 
-Installing a skill adds context tokens to every prompt. `skill-eval` helps you verify whether a skill is worth installing in three steps:
+Installing a skill adds context tokens to every prompt. `skill-eval` focuses on **deterministic, verifiable workflow skills** (tasks that otherwise cost a bare model heavy retries, tokens, or a frontier tier) and verifies whether a skill is worth installing in three steps:
+
+> **Best for**: Verifiable workflow skills — API/CLI references, data fetching & analysis, product verification, code scaffolding, and CI/ops runbooks with objective pass/fail checks.
+> **Not for**: Creative or subjective skills without objective ground truth — article writing, slide/visual design, copywriting/polishing, tone guidelines, or open-ended brainstorming (use [`darwin-skill`](https://github.com/alchaincyf/darwin-skill) for blind-judged evaluation instead).
 
 1. **Quick Check (`validate_skill.py`)**
    Audits `SKILL.md` in under a second before spending any tokens — checks format spec compatibility across AI tools (Antigravity, Claude Code, Codex, Copilot CLI, Gemini CLI), catches broken links, unused files, and risky shell commands. Use `--scan-all` to audit an entire skills folder at once.
@@ -63,17 +66,17 @@ python scripts/summarize_eval.py collect --manifest eval_out/eval_manifest.json 
 python scripts/summarize_eval.py report --csv eval_out/results.csv --lint-json eval_out/layer1_lint.json --out eval_out/report.md
 ```
 
-For scoring rules, blind pairwise judging, trigger testing, and regression gates, see [references/eval-methodology.md](./references/eval-methodology.md).
+For scoring rules, trigger testing, and optional read-only regression gates, see [references/eval-methodology.md](./references/eval-methodology.md).
 
 ## Related Work & Acknowledgments
 
-`skill-eval` focuses on **zero-dependency local Token-ROI benchmarking** (multi-harness session log parsing, `ETPS`, `5h Quota Stretch`, and `Model Downgrade Savings`) and complements broader skill tooling:
+`skill-eval` focuses on **zero-dependency local Token-ROI benchmarking for workflow skills** (multi-harness session log parsing, `ETPS`, `5h Quota Stretch`, and `Model Downgrade Savings`) and complements broader skill tooling:
 
 | Project | Primary Focus | Relationship to `skill-eval` |
 | :--- | :--- | :--- |
 | [**NVIDIA/SkillEvaluator**](https://github.com/NVIDIA/SkillEvaluator) | Enterprise CI/CD gates, 500+ security rules, semantic deduplication & Docker sandbox eval | Inspired our zero-lift grade cap (ACES, arXiv:2608.20614) and lightweight UTF-16 harness threshold check. |
-| [**alchaincyf/darwin-skill**](https://github.com/alchaincyf/darwin-skill) | Autonomous skill evolution loop (hypothesize → edit → blind judge → keep/revert) | Inspired our `E0–E3` evidence framing, neighbor-aware trigger testing, blind pairwise judging, and tie-goes-to-shorter ratchet. |
-| **`ethanchen-ai/skill-eval`** | Local multi-harness log parsing, subscription Token-ROI (`ETPS`), and cross-model downgrade savings | Lightweight evaluator (pure Python stdlib, no Docker/API key) built to verify whether a skill saves quota and time locally. |
+| [**alchaincyf/darwin-skill**](https://github.com/alchaincyf/darwin-skill) | Autonomous skill evolution loop & blind judging for subjective/creative skills | Inspired our `E0–E3` evidence framing, neighbor-aware trigger testing, and size-based regression guard. |
+| **`ethanchen-ai/skill-eval`** | Local multi-harness log parsing, subscription Token-ROI (`ETPS`), and cross-model downgrade savings | Lightweight evaluator (pure Python stdlib, no Docker/API key) built to verify workflow skills locally without auto-editing files. |
 
 See [references/eval-methodology.md](./references/eval-methodology.md#further-reading-references--repos-verified-as-of-2026-12-06) for the full list of academic papers and open-source references.
 

@@ -2,13 +2,16 @@
 
 [English](./README.md) | **繁體中文**
 
-在自己電腦上實際跑 **關 Skill（Off）vs. 開 Skill（On）** 對照測試，確認你寫的 `SKILL.md` 裝上去後，是不是真的能**減少任務執行失敗、省下 Token、跑得更快**。
+在自己電腦上實際跑 **關 Skill（Off）vs. 開 Skill（On）** 對照測試，確認你寫的 **Workflow 型 `SKILL.md`** 裝上去後，是不是真的能**減少任務執行失敗、省下 Token、讓輕量模型取代大模型**。
 
 ![skill-eval 概念圖](./assets/concept_eval.jpg)
 
 ## 它幫你做什麼？
 
-每個 Skill 都會先多佔一筆上下文 Token。`skill-eval` 用三個步驟幫你驗證這份 Skill 值不值得裝：
+每個 Skill 都會先多佔一筆上下文 Token。`skill-eval` 專注於**有明確步驟與客觀對錯標準的 Workflow 型 Skill**（補足模型原本要花大量重試、Token 或開旗艦模型才做得到的事），用三個步驟幫你驗證值不值得裝：
+
+> **適合**：有客觀對錯標準的 Workflow 型 Skill —— 函式庫／CLI／API 參考、資料抓取與分析、產品驗證、程式碼鷹架、CI／維運 SOP 等。
+> **不適合**：缺乏客觀對錯標準的主觀／創作型 Skill —— 寫文章、簡報與視覺美化、摘要潤稿、語氣規範、開放式創意發想或主觀程式碼品味評論（這類建議改用 [`darwin-skill`](https://github.com/alchaincyf/darwin-skill) 的盲評流程）。
 
 1. **快速體檢（`validate_skill.py`）**
    不用花 Token，1 秒內先檢查 `SKILL.md` 是否符合各家 AI 工具（Antigravity、Claude Code、Codex、Copilot CLI、Gemini CLI）的載入規格，並抓出失效連結、多餘檔案與高風險指令；加上 `--scan-all` 可一次檢查整個資料夾裡的所有 Skill。
@@ -63,17 +66,17 @@ python scripts/summarize_eval.py collect --manifest eval_out/eval_manifest.json 
 python scripts/summarize_eval.py report --csv eval_out/results.csv --lint-json eval_out/layer1_lint.json --out eval_out/report.md
 ```
 
-詳細評分規則、盲測評分、觸發率測試與版本回歸檢查，請見 [references/eval-methodology.zh-TW.md](./references/eval-methodology.zh-TW.md)。
+詳細評分規則、觸發率測試與選用改版回歸關卡，請見 [references/eval-methodology.zh-TW.md](./references/eval-methodology.zh-TW.md)。
 
 ## 相關專案與致謝
 
-`skill-eval` 專注於**零外部依賴的本機 Token-ROI 基準實測**（多工具本機日誌自動解析、`ETPS`、`5h Quota Stretch` 與輕量模型替代效益），與社群中其他優秀工具形成互補：
+`skill-eval` 專注於**零外部依賴的 Workflow 型 Skill 本機 Token-ROI 實測**（多工具本機日誌自動解析、`ETPS`、`5h Quota Stretch` 與輕量模型替代效益），與社群中其他優秀工具形成互補：
 
 | 專案 | 核心定位 | 與 `skill-eval` 的關聯與靈感來源 |
 | :--- | :--- | :--- |
 | [**NVIDIA/SkillEvaluator**](https://github.com/NVIDIA/SkillEvaluator) | 企業級 CI/CD 閘門、500+ 安全規則、語意去重與 Docker 沙盒評測 | 啟發了實測無增益封頂設計（ACES，arXiv:2608.20614）與輕量級 UTF-16 跨工具描述長度檢查。 |
-| [**alchaincyf/darwin-skill**](https://github.com/alchaincyf/darwin-skill) | 自主 Skill 進化閉環（提出假設 → 改寫 → 盲評棘輪 → 保留/回滾） | 啟發了 `E0–E3` 證據分級、鄰居競爭觸發測試、盲測兩兩比較與平手取短的容量棘輪機制。 |
-| **`ethanchen-ai/skill-eval`** | 多工具本機日誌解析、訂閱制 Token-ROI（`ETPS`）與跨模型降級省額度實測 | 純 Python 標準函式庫輕量評測套件（免 Docker／API Key），專注驗證 Skill 本機實戰的省時省額度效益。 |
+| [**alchaincyf/darwin-skill**](https://github.com/alchaincyf/darwin-skill) | 自主 Skill 進化閉環與主觀創作類任務盲評 | 啟發了 `E0–E3` 證據分級、鄰居競爭觸發測試與容量回歸防膨脹概念。 |
+| **`ethanchen-ai/skill-eval`** | 多工具本機日誌解析、訂閱制 Token-ROI（`ETPS`）與跨模型降級省額度實測 | 純 Python 標準函式庫輕量評測套件（免 Docker／API Key），只負責量測與亮燈把關，不自動改寫檔案。 |
 
 完整參考論文與開源專案列表請見 [references/eval-methodology.zh-TW.md](./references/eval-methodology.zh-TW.md)。
 

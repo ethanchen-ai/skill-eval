@@ -8,7 +8,7 @@
 
 ## 1. 評測旅程地圖：從文件檢查到實際驗收
 
-**E0 靜態體檢 → E1 觸發測試 → E2 隔離式 A/B 實測（或盲測） → E3 正式環境驗收**
+**E0 靜態體檢 → E1 觸發測試 → E2 隔離式 A/B 實測 → E3 正式環境驗收**
 
 `SKILL.md` 寫得越長、排版越漂亮，不代表 AI 實際執行任務就一定會變強。NVIDIA 的 ACES 研究實測發現，**只看文件內容給的分數，與 Skill 實際改善 AI 任務表現的相關性幾乎是零（`r ≈ -0.02`）**。
 
@@ -18,7 +18,7 @@
 | :---: | :--- | :--- |
 | **E0** | `validate_skill.py`（不花 Token） | **履歷格式體檢**：確認文件格式正確、有無失效連結或危險指令，並進行輕量級跨工具描述長度／UTF-16 門檻檢查（對齊 Agent Skills 規格與 [NVIDIA SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator) 公開門檻）。 |
 | **E1** | `score-triggers` | **點名測驗**：把電腦中其他 Skill 設為干擾項，測試 AI 該用時叫不叫得出來、不該用時會不會誤觸（計算 `F1` 分數）。 |
-| **E2** | 隔離式 A/B 實測或盲測 | **上機實戰考**：讓 AI 分別在未啟用 Skill（Off）與啟用 Skill（On）下執行相同任務，直接比較通過率、速度與 Token 消耗。 |
+| **E2** | 隔離式 A/B 實測 | **上機實戰考**：讓 AI 分別在未啟用 Skill（Off）與啟用 Skill（On）下執行相同可驗證的 Workflow 任務，直接比較通過率、速度與 Token 消耗。 |
 | **E3** | 正式環境實際執行 | **真實環境驗收**：在真實工作環境操作外部系統或檔案後，由人工確認安全性與結果是否正確。 |
 
 > [!NOTE]
@@ -185,21 +185,18 @@ $$
 
 ---
 
-## 5. 盲測兩兩比較與 Size-based Ratchet（依檔案大小設計的防退步機制）
+## 5. 改版回歸與容量棘輪關卡（選用、唯讀：`report --baseline`）
 
-當 Skill 的產出是文章、報告或設計稿，無法寫自動化程式直接判斷對錯時，**E2 階段**會改用**盲測評審**，綜合參考 [**SSO**](https://arxiv.org/abs/2607.28777)、[**Ratchet**](https://arxiv.org/abs/2605.22148) 與 [`darwin-skill` 3.0](https://github.com/alchaincyf/darwin-skill) 的盲評與容量棘輪設計：
+`skill-eval` 只負責**量測與亮燈把關**，**不會**自動改寫或自動 `git revert` 你的 `SKILL.md`。如果只是日常測試單一 Skill 省了多少 Token（Off vs. On），不需要啟用此關卡。
 
-1. **匿名盲測（`prepare_eval.py blind-pair`）**：將「基準版／未啟用」與「候選版／啟用」的兩份結果並列，移除對話紀錄與時間戳記、遮蔽資料夾路徑並隨機交換 `A / B` 順序；若提供 `--skill-dir`，系統會向**所有評委對稱提供**不含本機路徑的附帶 `scripts/` 與 `references/` 檔名清單，避免評委將合法內建腳本誤判為虛構工具。
-2. **三位評審計票（`summarize_eval.py tally`）**：
-   - **爭議暫停核對（`--hold-on-dispute`）**：開啟時，只要評委回報任何可查證的 `disputed_claims`（如 AI 虛構參數），決策直接暫停為 `HOLD_FOR_VERIFICATION` 待人工核對，不以多數票覆蓋事實。
-   - **平手取短（Tie-Goes-To-Shorter）**：搭配 `--baseline-skill` 與 `--candidate-skill` 時，表現打平只有在候選版 `SKILL.md` 位元組數嚴格小於基準版才保留；檔案變大卻沒改善則一律退回（`REVERT`）。
+當你手動（或透過其他工具）改版 Workflow `SKILL.md`（例如 `v1` → `v2`）後，可在 `summarize_eval.py report` 傳入 `--baseline`、`--baseline-skill` 與 `--candidate-skill`，啟用參考 [*Ratchet*](https://arxiv.org/abs/2605.22148) 與軟體測試單向關卡設計的回歸檢查：
 
 > [!TIP]
-> **🔧 Know-how｜什麼是「Size-based Ratchet（容量棘輪機制）」？**
+> **🔧 Know-how｜唯讀容量棘輪關卡（Size-based Ratchet）會檢查什麼？**
 >
 > - **情境**：改版多次後，擔心自己為了修小問題不斷往 `SKILL.md` 塞字，結果檔案越來越肥、效果卻沒變好。
-> - **做法**：參考 [*Ratchet*](https://arxiv.org/abs/2605.22148) 與軟體測試常見的棘輪關卡——就像**單向棘輪扳手，只能往前鎖緊，不准往後鬆脫**。當你拿新版跟基準版（`--baseline`）比對時，只要通過率下降、Token 增幅超過 `--max-token-regression`（預設 `20%`）、`SKILL.md` 變大超過 `--max-skill-growth`（預設 `10%`）卻沒有通過率提升，或檔案變大卻未帶來通過率提升／至少 `5%` Token 節省，關卡直接判定 `FAIL`。
-> - **為什麼**：強迫每次改版都必須「更準、更省、或更精簡」，把目前的好成績鎖成不可退步的新底線。
+> - **做法**：拿新版跟基準版（`--baseline`）比對時，只要任一 `(Tier, Task)` 通過率下降、Token 增幅超過 `--max-token-regression`（預設 `20%`）、`SKILL.md` 變大超過 `--max-skill-growth`（預設 `10%`）卻沒有通過率提升，或檔案變大卻未帶來通過率提升／至少 `5%` Token 節省，關卡直接亮紅燈判定 `RATCHET GATE: FAIL`（回傳 `exit code 1`），由你自行決定保留或退回。
+> - **為什麼**：把目前的好成績鎖成不可退步的新底線，確保每次改版都「更準、更省、或更精簡」。
 > - **沒做會怎樣**：Skill 會在一次次修補中失控膨脹，最後每次載入都先多燒一大段上下文，實戰表現反而倒退。
 
 ---
@@ -222,7 +219,6 @@ $$
 - [*Ratchet: How Reliable Must an LLM Judge Be to Retire a Skill?*](https://arxiv.org/abs/2605.22148)（論文 v3 `2026-08-07`，Ratchet 機制出處）
 - JetBrains Research：[*Skill Issue: Lessons from Optimizing Repository SKILLs*](https://arxiv.org/abs/2609.12742)（論文 `2026-09-11`）
 - Zhang et al.：[*Evidence from 138K SKILL.md Files*](https://arxiv.org/abs/2608.08453)（論文 `2026-08-09`）
-- Peng et al.：[*SSO: Self-Supervised Skill Optimization*](https://arxiv.org/abs/2607.28777)（論文 `2026-07-30`）
 - Anthropic [`skill-creator`](https://github.com/anthropics/skills/tree/main/skills/skill-creator)（GitHub `2026-12-04`）、[`darwin-skill` 3.0](https://github.com/alchaincyf/darwin-skill)（GitHub `2026-12-05`），以及 Gemini CLI *Agent Skill Best Practices*
 - [`polarisxb/evidence-ladder`](https://github.com/polarisxb/evidence-ladder)（GitHub `2026-11-26`，多源證據分層評測框架）
 - Chen et al.：[*Evaluating Large Language Models Trained on Code*](https://arxiv.org/abs/2107.03374)（論文 `2021-07-14`，`pass@k` 原始出處）

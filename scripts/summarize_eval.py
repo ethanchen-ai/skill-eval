@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """
 Layer 2, 3 & 4 Trigger Scorer, Multi-Harness Transcript Collector, Token-ROI Profiler,
-Blind Pairwise Tally, 10-Point Evaluator & Ratchet Gate.
+10-Point Evaluator & Read-Only Regression Gate.
 
 Subcommands:
   score-triggers  Compute Precision/Recall/F1 & Neighbor Confusion Matrix
   collect         Parse Antigravity / Claude Code / Codex / Gemini CLI logs -> results.csv
-  tally           Unblind 3-judge pairwise votes with Tie-Goes-To-Shorter & fact checks
-  report          Compute 0-10 score, Pass-Only Tokens, ETPS, 5h Quota Stretch & Ratchet gate
+  report          Compute 0-10 score, Pass-Only Tokens, ETPS, 5h Quota Stretch & Regression Gate
 
 Zero external dependencies (Python 3.8+ standard library only).
 """
@@ -1137,156 +1136,8 @@ def cmd_report(args: argparse.Namespace) -> int:
     return 1 if gate_failed else 0
 
 
-def _skill_md_bytes(skill_arg: str) -> Optional[int]:
-    if not skill_arg:
-        return None
-    p = Path(skill_arg)
-    if p.is_dir():
-        p = p / "SKILL.md"
-    return p.stat().st_size if p.is_file() else None
-
-
-def cmd_tally(args: argparse.Namespace) -> int:
-    key_path = Path(args.key).resolve()
-    votes_dir = Path(args.votes_dir).resolve()
-    if not key_path.is_file() or not votes_dir.is_dir():
-        print("[ERROR] Key file or votes directory not found.", file=sys.stderr)
-        return 1
-
-    key_data = json.loads(_read_text_safe(key_path))
-    cases_map: Dict[str, Dict[str, Dict[str, str]]] = key_data.get("cases", {})
-
-    votes_by_judge: Dict[str, Dict[str, Dict[str, Any]]] = {}
-    for vf in sorted(votes_dir.glob("j*.json")):
-        j_name = vf.stem
-        items = json.loads(_read_text_safe(vf))
-        if isinstance(items, list):
-            votes_by_judge[j_name] = {str(it["case_id"]): it for it in items if "case_id" in it}
-
-    case_results: List[Dict[str, Any]] = []
-    wins = losses = ties = 0
-    cand_checks_total = base_checks_total = 0
-    disputed_claims: List[Dict[str, str]] = []
-    rerun_cases: List[str] = []
-
-    for cid, j_mapping in sorted(cases_map.items()):
-        c_votes = b_votes = t_votes = 0
-        c_chk = b_chk = 0
-        for j_name, ab_map in sorted(j_mapping.items()):
-            v = votes_by_judge.get(j_name, {}).get(cid)
-            if not v:
-                continue
-            pref = str(v.get("winner", "tie")).strip().upper()
-            if pref in {"A", "B"}:
-                role = ab_map.get(pref, "")
-                if role == "candidate":
-                    c_votes += 1
-                elif role == "baseline":
-                    b_votes += 1
-            else:
-                t_votes += 1
-
-            chk_obj = v.get("checks_score") if isinstance(v.get("checks_score"), dict) else {}
-            a_chk = int(chk_obj.get("A") or 0)
-            b_chk_val = int(chk_obj.get("B") or 0)
-            if ab_map.get("A") == "candidate":
-                c_chk += a_chk
-                b_chk += b_chk_val
-            else:
-                b_chk += a_chk
-                c_chk += b_chk_val
-
-            raw_claims = v.get("disputed_claims") or []
-            if isinstance(raw_claims, str):
-                raw_claims = [raw_claims] if raw_claims.strip() else []
-            for claim in raw_claims:
-                c_txt = str(claim or "").strip()
-                if c_txt:
-                    disputed_claims.append({"case_id": cid, "judge": j_name, "claim": c_txt})
-
-        if c_votes > b_votes:
-            outcome = "candidate_win"
-            wins += 1
-        elif b_votes > c_votes:
-            outcome = "baseline_win"
-            losses += 1
-        else:
-            outcome = "tie"
-            ties += 1
-
-        if c_votes > 0 and b_votes > 0 and abs(c_votes - b_votes) == 1:
-            rerun_cases.append(cid)
-
-        cand_checks_total += c_chk
-        base_checks_total += b_chk
-        case_results.append({
-            "case_id": cid,
-            "outcome": outcome,
-            "candidate_votes": c_votes,
-            "baseline_votes": b_votes,
-            "ties": t_votes,
-            "candidate_checks_sum": c_chk,
-            "baseline_checks_sum": b_chk,
-        })
-
-    base_bytes = _skill_md_bytes(args.baseline_skill)
-    cand_bytes = _skill_md_bytes(args.candidate_skill)
-    checks_regressed = cand_checks_total < base_checks_total
-
-    if args.hold_on_dispute and disputed_claims:
-        decision = "HOLD_FOR_VERIFICATION"
-    elif checks_regressed:
-        decision = "REVERT"
-    elif wins > losses:
-        decision = "KEEP"
-    elif wins == losses and base_bytes is not None and cand_bytes is not None and cand_bytes < base_bytes:
-        decision = "KEEP (tie-breaker: shorter SKILL.md)"
-    else:
-        decision = "REVERT"
-
-    summary = {
-        "decision": decision,
-        "wins": wins,
-        "losses": losses,
-        "ties": ties,
-        "candidate_checks_sum": cand_checks_total,
-        "baseline_checks_sum": base_checks_total,
-        "baseline_skill_bytes": base_bytes,
-        "candidate_skill_bytes": cand_bytes,
-        "rerun_recommended": rerun_cases if abs(wins - losses) == 1 else [],
-        "disputed_claims": disputed_claims,
-        "cases": case_results,
-    }
-
-    if args.out:
-        out_p = Path(args.out).resolve()
-        out_p.parent.mkdir(parents=True, exist_ok=True)
-        out_p.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-
-    md_lines = [
-        "# Blind Pairwise Tally",
-        "",
-        f"- **Decision**: **{decision}** ({wins}W / {ties}T / {losses}L)",
-        f"- **Checks Sum**: Candidate `{cand_checks_total}` vs Baseline `{base_checks_total}`",
-    ]
-    if base_bytes is not None and cand_bytes is not None:
-        md_lines.append(f"- **SKILL.md Size**: {base_bytes} -> {cand_bytes} bytes")
-    if disputed_claims:
-        md_lines.append(f"- **Disputed Claims ({len(disputed_claims)})**: verify before finalizing!")
-    if args.out_md:
-        mp = Path(args.out_md).resolve()
-        mp.parent.mkdir(parents=True, exist_ok=True)
-        mp.write_text("\n".join(md_lines) + "\n", encoding="utf-8")
-
-    if args.json:
-        print(json.dumps(summary, ensure_ascii=False, indent=2))
-    else:
-        print("\n".join(md_lines))
-    return 0
-
-
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Score triggers, collect multi-harness logs, tally blind votes, and generate Token-ROI reports.")
+    parser = argparse.ArgumentParser(description="Score triggers, collect multi-harness logs, and generate Token-ROI reports.")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_trig = sub.add_parser("score-triggers", help="Compute Precision/Recall/F1 and confusion matrix")
@@ -1308,18 +1159,7 @@ def main() -> int:
     p_col.add_argument("--out-diagnostics", default="", help="Optional path to write semantic optimizer_feedback.json")
     p_col.set_defaults(func=cmd_collect)
 
-    p_tal = sub.add_parser("tally", help="Unblind and tally judge votes with Tie-Goes-To-Shorter")
-    p_tal.add_argument("--key", required=True, help="Path to blind_key.json from prepare_eval.py blind-pair")
-    p_tal.add_argument("--votes-dir", required=True, help="Directory containing j1.json, j2.json, ...")
-    p_tal.add_argument("--baseline-skill", default="", help="Optional baseline SKILL.md or directory for size tie-breaker")
-    p_tal.add_argument("--candidate-skill", default="", help="Optional candidate SKILL.md or directory for size tie-breaker")
-    p_tal.add_argument("--hold-on-dispute", action="store_true", help="Hold decision if any disputed_claims are reported")
-    p_tal.add_argument("--out", default="", help="Optional JSON output path")
-    p_tal.add_argument("--out-md", default="", help="Optional Markdown summary output path")
-    p_tal.add_argument("--json", action="store_true", help="Print JSON output to stdout")
-    p_tal.set_defaults(func=cmd_tally)
-
-    p_rep = sub.add_parser("report", help="Generate 10-point scored Token-ROI report and optional Ratchet gate")
+    p_rep = sub.add_parser("report", help="Generate 10-point scored Token-ROI report and optional Read-Only Regression Gate")
     p_rep.add_argument("--csv", default="", help="Path to results.csv (Layer 3)")
     p_rep.add_argument("--lint-json", default="", help="Optional Layer 1 validate_skill.py --json output")
     p_rep.add_argument("--trigger-json", default="", help="Optional Layer 2 score-triggers --out JSON")

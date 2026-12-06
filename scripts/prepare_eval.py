@@ -6,7 +6,6 @@ Subcommands:
   init-runs       Create isolated runs/rXX workdirs, clean skill snapshot & eval_manifest.json
   split-triggers  Stratified 60/40 train/test split of a trigger evaluation JSON dataset
   build-triggers  Build shuffled routing prompts with nearest neighbor skills as distractors
-  blind-pair      Create path-redacted, randomized A/B blind judging bundles
 
 Zero external dependencies (Python 3.8+ standard library only).
 """
@@ -27,15 +26,6 @@ SNAPSHOT_IGNORE_PATTERNS = (
     "*results*.csv", "*report*.md", "eval_manifest.json",
     ".git", "__pycache__", ".venv", "node_modules",
 )
-
-TRACE_EXCLUDE_FILES = {
-    "transcript.md", "transcript.jsonl", "timing.json", "metrics.json", "grading.json",
-}
-
-TEXT_REDACT_EXTS = {
-    ".md", ".txt", ".json", ".csv", ".tsv", ".py", ".sh", ".ps1",
-    ".yaml", ".yml", ".toml", ".html", ".xml", ".log",
-}
 
 TOKEN_RE = re.compile(r"[a-z0-9_]+|[\u4e00-\u9fff]")
 
@@ -378,205 +368,8 @@ def cmd_build_triggers(args: argparse.Namespace) -> int:
     return 0
 
 
-def _copy_redacted_outputs(src_dir: Path, dest_dir: Path, redact_tokens: List[str]) -> None:
-    """Copy run outputs while removing execution traces and redacting revealing paths."""
-    if dest_dir.exists():
-        shutil.rmtree(dest_dir)
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    if not src_dir.is_dir():
-        return
-    for p in src_dir.rglob("*"):
-        if not p.is_file():
-            continue
-        if p.name in TRACE_EXCLUDE_FILES or any(part in {".git", "__pycache__"} for part in p.parts):
-            continue
-        rel = p.relative_to(src_dir)
-        out_p = dest_dir / rel
-        out_p.parent.mkdir(parents=True, exist_ok=True)
-        if p.suffix.lower() in TEXT_REDACT_EXTS:
-            txt = _read_text_safe(p)
-            for tok in redact_tokens:
-                if tok:
-                    txt = txt.replace(tok, "<REDACTED_PATH>")
-                    txt = txt.replace(tok.replace("\\", "/"), "<REDACTED_PATH>")
-            out_p.write_text(txt, encoding="utf-8")
-        else:
-            shutil.copy2(p, out_p)
-
-
-def _collect_bundled_assets(skill_dir: Path) -> List[str]:
-    """Collect relative paths of bundled scripts/references without exposing host paths."""
-    assets: List[str] = []
-    for sub in ("scripts", "references"):
-        root = skill_dir / sub
-        if not root.is_dir():
-            continue
-        for p in sorted(root.rglob("*")):
-            if p.is_file() and not any(part in {".git", "__pycache__"} for part in p.parts):
-                assets.append(p.relative_to(skill_dir).as_posix())
-    return assets
-
-
-def cmd_blind_pair(args: argparse.Namespace) -> int:
-    out_dir = Path(args.out_dir).resolve()
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    checks_map: Dict[str, List[str]] = {}
-    if args.checks_json:
-        cp = Path(args.checks_json).resolve()
-        if cp.is_file():
-            raw_c = json.loads(_read_text_safe(cp))
-            if isinstance(raw_c, dict):
-                checks_map = {str(k): [str(x) for x in v] for k, v in raw_c.items() if isinstance(v, list)}
-
-    cases: List[Dict[str, Any]] = []
-    redact_tokens: List[str] = []
-    bundled_assets: List[str] = []
-    if args.skill_dir:
-        s_dir = Path(args.skill_dir).resolve()
-        redact_tokens.append(str(s_dir))
-        if s_dir.is_dir():
-            bundled_assets = _collect_bundled_assets(s_dir)
-
-    if args.manifest:
-        mpath = Path(args.manifest).resolve()
-        if not mpath.is_file():
-            print(f"[ERROR] Manifest not found: {mpath}", file=sys.stderr)
-            return 1
-        manifest = json.loads(_read_text_safe(mpath))
-        redact_tokens.extend([
-            str(manifest.get("runs_dir", "")),
-            str(manifest.get("skill_snapshot_dir", "")),
-            str(mpath.parent),
-        ])
-        grouped: Dict[Tuple[str, str, int], Dict[str, Dict[str, Any]]] = {}
-        for row in manifest.get("runs", []):
-            key = (str(row.get("Tier", "")), str(row.get("Task", "")), int(row.get("Rep", 1)))
-            grouped.setdefault(key, {})[str(row.get("Condition", ""))] = row
-        for (tier, task, rep), conds in sorted(grouped.items()):
-            off_row = conds.get("Off") or conds.get("Old")
-            on_row = conds.get("On") or conds.get("New")
-            if not (off_row and on_row):
-                continue
-            cases.append({
-                "case_id": f"{tier}__{task}__rep{rep}",
-                "task": task,
-                "a_label": "baseline",
-                "b_label": "candidate",
-                "a_dir": Path(off_row["WorkDir"]),
-                "b_dir": Path(on_row["WorkDir"]),
-                "prompt": on_row.get("ExecutorPrompt") or f"Task {task}",
-                "checks": checks_map.get(task, []),
-            })
-    elif args.dir_a and args.dir_b:
-        da = Path(args.dir_a).resolve()
-        db = Path(args.dir_b).resolve()
-        redact_tokens.extend([str(da), str(db)])
-        sub_a = {p.name: p for p in da.iterdir() if p.is_dir()} if da.is_dir() else {}
-        sub_b = {p.name: p for p in db.iterdir() if p.is_dir()} if db.is_dir() else {}
-        common = sorted(set(sub_a) & set(sub_b))
-        if common:
-            for name in common:
-                cases.append({
-                    "case_id": name,
-                    "task": name,
-                    "a_label": "baseline",
-                    "b_label": "candidate",
-                    "a_dir": sub_a[name],
-                    "b_dir": sub_b[name],
-                    "prompt": f"Task {name}",
-                    "checks": checks_map.get(name, []),
-                })
-        else:
-            cases.append({
-                "case_id": "case_1",
-                "task": "case_1",
-                "a_label": "baseline",
-                "b_label": "candidate",
-                "a_dir": da,
-                "b_dir": db,
-                "prompt": "Evaluate candidate vs baseline outputs",
-                "checks": checks_map.get("case_1", []),
-            })
-    else:
-        print("[ERROR] Provide either --manifest or both --dir-a and --dir-b.", file=sys.stderr)
-        return 1
-
-    if not cases:
-        print("[ERROR] No matching baseline/candidate pairs found.", file=sys.stderr)
-        return 1
-
-    # Sort longest tokens first so subpath redactions don't leave fragments
-    redact_tokens = sorted({t for t in redact_tokens if t}, key=len, reverse=True)
-    rng = random.Random(args.seed)
-    judges_dir = out_dir / "judges"
-    votes_dir = out_dir / "votes"
-    if judges_dir.exists():
-        shutil.rmtree(judges_dir)
-    judges_dir.mkdir(parents=True, exist_ok=True)
-    votes_dir.mkdir(parents=True, exist_ok=True)
-
-    blind_key: Dict[str, Any] = {"judges": args.judges, "cases": {}}
-    for j_idx in range(1, args.judges + 1):
-        j_name = f"j{j_idx}"
-        j_dir = judges_dir / j_name
-        j_dir.mkdir(parents=True, exist_ok=True)
-        case_sections: List[str] = []
-
-        for c in cases:
-            cid = c["case_id"]
-            swap = rng.choice([True, False])
-            a_role, b_role = ("candidate", "baseline") if swap else ("baseline", "candidate")
-            a_src, b_src = (c["b_dir"], c["a_dir"]) if swap else (c["a_dir"], c["b_dir"])
-
-            blind_key["cases"].setdefault(cid, {})[j_name] = {"A": a_role, "B": b_role}
-            c_dir = j_dir / cid
-            _copy_redacted_outputs(a_src, c_dir / "A", redact_tokens)
-            _copy_redacted_outputs(b_src, c_dir / "B", redact_tokens)
-
-            checks_txt = "\n".join(f"  - {chk}" for chk in c["checks"]) if c["checks"] else "  - None"
-            case_sections.append(
-                f"### Case `{cid}`\n"
-                f"- Outputs: `{c_dir / 'A'}` vs `{c_dir / 'B'}`\n"
-                f"- Checks:\n{checks_txt}"
-            )
-
-        asset_clause = ""
-        if bundled_assets:
-            asset_list = ", ".join(f"`{a}`" for a in bundled_assets)
-            asset_clause = (
-                f"\n- **Bundled Skill Assets (Read-Only Inventory)**: This skill ships the following relative files: {asset_list}. "
-                "Do not flag references to these bundled files as fabricated tools.\n"
-            )
-
-        vote_out = votes_dir / f"{j_name}.json"
-        j_prompt = (
-            f"# Blind Pairwise Evaluation ({j_name})\n\n"
-            "Evaluate anonymized outputs `A` and `B` for each case strictly on task correctness and completeness. "
-            "Do NOT infer which side used a skill, and do NOT inspect any directory outside your assigned judge folder.\n"
-            "Select `tie` when both outputs are materially equivalent.\n"
-            f"{asset_clause}\n"
-            "## Cases\n\n"
-            + "\n\n".join(case_sections)
-            + f"\n\n## Output Format\nWrite a JSON array to `{vote_out}`:\n"
-            "```json\n"
-            "[\n"
-            '  {"case_id": "<case_id>", "winner": "A|B|tie", "confidence": "high|low", '
-            '"checks_score": {"A": 0, "B": 0}, "disputed_claims": [], "rationale": "1-sentence evidence"}\n'
-            "]\n"
-            "```\n"
-        )
-        (judges_dir / f"{j_name}_prompt.md").write_text(j_prompt, encoding="utf-8")
-
-    key_path = out_dir / "blind_key.json"
-    key_path.write_text(json.dumps(blind_key, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"Prepared {len(cases)} blind pair(s) x {args.judges} judge(s) under {judges_dir}")
-    print(f"Wrote secret mapping key: {key_path}")
-    return 0
-
-
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Prepare isolated eval runs, trigger packs, or blind pairs.")
+    parser = argparse.ArgumentParser(description="Prepare isolated eval runs or neighbor-aware trigger packs.")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_init = sub.add_parser("init-runs", help="Create isolated run workdirs, clean skill snapshot & eval_manifest.json")
@@ -608,17 +401,6 @@ def main() -> int:
     p_build.add_argument("--out-dir", required=True, help="Output directory for router prompts")
     p_build.add_argument("--seed", type=int, default=42, help="Random seed (default: 42)")
     p_build.set_defaults(func=cmd_build_triggers)
-
-    p_pair = sub.add_parser("blind-pair", help="Prepare randomized, path-redacted A/B blind judging bundles")
-    p_pair.add_argument("--out-dir", required=True, help="Output directory for judges/, votes/, and blind_key.json")
-    p_pair.add_argument("--manifest", default="", help="Optional eval_manifest.json to pair Off vs On runs")
-    p_pair.add_argument("--dir-a", default="", help="Baseline output directory (when not using --manifest)")
-    p_pair.add_argument("--dir-b", default="", help="Candidate output directory (when not using --manifest)")
-    p_pair.add_argument("--judges", type=int, default=3, help="Number of blind judges (default: 3)")
-    p_pair.add_argument("--checks-json", default="", help="Optional JSON mapping task IDs to check lists")
-    p_pair.add_argument("--skill-dir", default="", help="Optional skill dir to generate a symmetric path-free inventory of bundled scripts/references")
-    p_pair.add_argument("--seed", type=int, default=42, help="Random seed (default: 42)")
-    p_pair.set_defaults(func=cmd_blind_pair)
 
     args = parser.parse_args()
     return args.func(args)

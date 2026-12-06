@@ -8,7 +8,7 @@
 
 ## 1. The 4-Stage Evaluation Map: From Static Lint to Live Verification
 
-**E0 Static Lint → E1 Trigger Testing → E2 Isolated A/B (or Blind Pairwise) Benchmark → E3 Production Verification**
+**E0 Static Lint → E1 Trigger Testing → E2 Isolated A/B Benchmark → E3 Production Verification**
 
 A longer or better-formatted `SKILL.md` does not automatically make an AI agent perform better. NVIDIA's ACES study found that static document scores have near-zero correlation with actual runtime Skill Lift (`r ≈ -0.02`).
 
@@ -18,7 +18,7 @@ Just like a polished resume cannot prove someone can ship production code, `skil
 | :---: | :--- | :--- |
 | **E0** | `validate_skill.py` (zero tokens) | **Static Check**: Valid YAML frontmatter, no dead links or risky commands, and lightweight description-length/UTF-16 harness checks (aligned with the Agent Skills spec and [NVIDIA SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator) thresholds). |
 | **E1** | `score-triggers` | **Trigger Routing Test**: Tests whether the agent invokes the skill when appropriate—and avoids false triggers—among installed neighbor skills (`F1` score). |
-| **E2** | Isolated A/B or Blind Pairwise | **Live Task Benchmark**: Runs identical tasks **without the skill (Off)** vs. **with the skill (On)** across models to measure pass rate, speed, and token usage. |
+| **E2** | Isolated A/B Benchmark | **Live Task Benchmark**: Runs identical verifiable workflow tasks **without the skill (Off)** vs. **with the skill (On)** across models to measure pass rate, speed, and token usage. |
 | **E3** | Live Production Run | **Real-World Sign-Off**: Manual verification of safety and external side effects in a real environment. |
 
 > [!NOTE]
@@ -185,20 +185,17 @@ To prevent static-lint inflation, `skill-eval` caps overall Grade at **`C`** whe
 
 ---
 
-## 5. Blind Pairwise Judging & Size-based Ratchet
+## 5. Optional Read-Only Regression & Size Gate (`report --baseline`)
 
-For open-ended or subjective skills (writing, design, analysis) without a programmatic verifier, **Stage E2** uses blind pairwise judging paired with [**SSO**](https://arxiv.org/abs/2607.28777), [**Ratchet**](https://arxiv.org/abs/2605.22148), and size-based tie-breaking rules inspired by [`darwin-skill` 3.0](https://github.com/alchaincyf/darwin-skill):
+`skill-eval` is strictly an **evaluator and read-only gate**—it never auto-edits or auto-reverts your `SKILL.md`. For everyday Token-ROI benchmarking (Off vs. On), you do not need this gate.
 
-1. **Blind Pair Packaging (`prepare_eval.py blind-pair`)**: Strips `transcript.*` and `timing.json`, redacts workspace paths, and randomizes `A/B` order per judge and per case. When `--skill-dir` is passed, every judge receives the same symmetric, path-free inventory of bundled `scripts/` and `references/` filenames so legitimate bundled tools are not mistaken for hallucinations.
-2. **3-Judge Tally (`summarize_eval.py tally`)**:
-   - **Dispute Hold (`--hold-on-dispute`)**: When enabled, any verifiable `disputed_claims` entry pauses the decision to `HOLD_FOR_VERIFICATION` for human verification instead of letting majority votes override facts.
-   - **Tie-Goes-To-Shorter**: When `--baseline-skill` and `--candidate-skill` are provided, a tie is kept **only** if `SKILL.md` byte size strictly decreased (`candidate_bytes < baseline_bytes`); otherwise `REVERT`.
+When you manually revise a workflow `SKILL.md` (e.g., `v1` → `v2`), pass `--baseline`, `--baseline-skill`, and `--candidate-skill` to `summarize_eval.py report` to guard against regressions and context bloat (inspired by [*Ratchet*](https://arxiv.org/abs/2605.22148) and CI/CD one-way gates):
 
 > [!TIP]
-> **🔧 Know-how | What Is a Size-based Ratchet (`report --baseline`)?**
+> **🔧 Know-how | What Does the Read-Only Size-based Ratchet Gate Check?**
 >
-> - **Scenario**: After several rounds of edits, you want to ensure your `SKILL.md` isn't growing longer without delivering measurable improvement.
-> - **How It Works**: Inspired by [*Ratchet*](https://arxiv.org/abs/2605.22148) and one-way CI/CD ratchet gates—like a ratchet wrench that clicks forward but never slips back. Comparing against `--baseline` fails the gate (`FAIL`) if Pass Rate drops, Total Tokens increase beyond `--max-token-regression` (default `20%`), `SKILL.md` grows beyond `--max-skill-growth` (default `10%`) without pass-rate lift, or `SKILL.md` grows without either pass-rate lift or at least `5%` token savings.
+> - **Scenario**: After editing `SKILL.md`, you want to confirm the new version did not grow longer without measurable improvement.
+> - **How It Works**: Comparing against `--baseline` fails the gate (`RATCHET GATE: FAIL`, exit code `1`) if any `(Tier, Task)` Pass Rate drops, Total Tokens increase beyond `--max-token-regression` (default `20%`), `SKILL.md` grows beyond `--max-skill-growth` (default `10%`) without pass-rate lift, or `SKILL.md` grows without either pass-rate lift or at least `5%` token savings. You decide whether to keep or revert the edit.
 > - **Why**: Locks in your best baseline so every iteration must be more accurate, more token-efficient, or more concise.
 > - **Without It**: Repeated ad-hoc patches steadily bloat `SKILL.md`, diluting key instructions and burning more context tokens on every run.
 
@@ -222,7 +219,6 @@ For open-ended or subjective skills (writing, design, analysis) without a progra
 - [*Ratchet: How Reliable Must an LLM Judge Be to Retire a Skill?*](https://arxiv.org/abs/2605.22148) (paper v3 `2026-08-07`, origin of skill ratcheting)
 - JetBrains Research: [*Skill Issue: Lessons from Optimizing Repository SKILLs*](https://arxiv.org/abs/2609.12742) (paper `2026-09-11`)
 - Zhang et al.: [*Evidence from 138K SKILL.md Files*](https://arxiv.org/abs/2608.08453) (paper `2026-08-09`)
-- Peng et al.: [*SSO: Self-Supervised Skill Optimization*](https://arxiv.org/abs/2607.28777) (paper `2026-07-30`)
 - Anthropic [`skill-creator`](https://github.com/anthropics/skills/tree/main/skills/skill-creator) (GitHub `2026-12-04`), [`darwin-skill` 3.0](https://github.com/alchaincyf/darwin-skill) (GitHub `2026-12-05`), and Gemini CLI *Agent Skill Best Practices*
 - [`polarisxb/evidence-ladder`](https://github.com/polarisxb/evidence-ladder) (GitHub `2026-11-26`, multi-source evidence stratification)
 - Chen et al.: [*Evaluating Large Language Models Trained on Code*](https://arxiv.org/abs/2107.03374) (paper `2021-07-14`, origin of `pass@k`)

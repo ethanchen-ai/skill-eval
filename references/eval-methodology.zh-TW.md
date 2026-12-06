@@ -16,7 +16,7 @@
 
 | 階段 | 對應指令 | 驗證內容 |
 | :---: | :--- | :--- |
-| **E0** | `validate_skill.py`（不花 Token） | **履歷格式體檢**：確認文件格式正確、有無失效連結或危險指令，以及是否符合各 AI 工具的載入規範。 |
+| **E0** | `validate_skill.py`（不花 Token） | **履歷格式體檢**：確認文件格式正確、有無失效連結或危險指令，並進行輕量級跨工具描述長度／UTF-16 門檻檢查（對齊 Agent Skills 規格與 [NVIDIA SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator) 公開門檻）。 |
 | **E1** | `score-triggers` | **點名測驗**：把電腦中其他 Skill 設為干擾項，測試 AI 該用時叫不叫得出來、不該用時會不會誤觸（計算 `F1` 分數）。 |
 | **E2** | 隔離式 A/B 實測或盲測 | **上機實戰考**：讓 AI 分別在未啟用 Skill（Off）與啟用 Skill（On）下執行相同任務，直接比較通過率、速度與 Token 消耗。 |
 | **E3** | 正式環境實際執行 | **真實環境驗收**：在真實工作環境操作外部系統或檔案後，由人工確認安全性與結果是否正確。 |
@@ -187,12 +187,12 @@ $$
 
 ## 5. 盲測兩兩比較與 Size-based Ratchet（依檔案大小設計的防退步機制）
 
-當 Skill 的產出是文章、報告或設計稿，無法寫自動化程式直接判斷對錯時，**E2 階段**會改用**盲測評審**，搭配 [**Ratchet**](https://arxiv.org/abs/2605.22148) 與軟體效能監控常見的 **Size-based Ratchet** 機制：
+當 Skill 的產出是文章、報告或設計稿，無法寫自動化程式直接判斷對錯時，**E2 階段**會改用**盲測評審**，綜合參考 [**SSO**](https://arxiv.org/abs/2607.28777)、[**Ratchet**](https://arxiv.org/abs/2605.22148) 與 [`darwin-skill` 3.0](https://github.com/alchaincyf/darwin-skill) 的盲評與容量棘輪設計：
 
-1. **匿名盲測（`prepare_eval.py blind-pair`）**：將「舊版／未啟用」與「新版／啟用」的兩份結果並列，移除對話紀錄與時間戳記、遮蔽資料夾路徑並隨機交換 `A / B` 順序；僅授權 Judge 1 讀取 `--skill-dir` 核對產出提及的腳本是否真實存在。
+1. **匿名盲測（`prepare_eval.py blind-pair`）**：將「基準版／未啟用」與「候選版／啟用」的兩份結果並列，移除對話紀錄與時間戳記、遮蔽資料夾路徑並隨機交換 `A / B` 順序；若提供 `--skill-dir`，系統會向**所有評委對稱提供**不含本機路徑的附帶 `scripts/` 與 `references/` 檔名清單，避免評委將合法內建腳本誤判為虛構工具。
 2. **三位評審計票（`summarize_eval.py tally`）**：
-   - **事實優先於票數（Fact-Claim Override）**：開啟 `--strict-facts` 時，只要有可查證的事實爭議（`fact_claim`，如 AI 虛構參數），決策直接暫停為 `HOLD_FOR_FACT_CHECK` 待人工核對，不以多數票為準。
-   - **平手取短（Tie-Goes-To-Shorter）**：新舊版表現打平時，只有新版 `SKILL.md` 位元組數嚴格小於舊版才保留；檔案變大卻沒改善則一律退回舊版（`REVERT`）。
+   - **爭議暫停核對（`--hold-on-dispute`）**：開啟時，只要評委回報任何可查證的 `disputed_claims`（如 AI 虛構參數），決策直接暫停為 `HOLD_FOR_VERIFICATION` 待人工核對，不以多數票覆蓋事實。
+   - **平手取短（Tie-Goes-To-Shorter）**：搭配 `--baseline-skill` 與 `--candidate-skill` 時，表現打平只有在候選版 `SKILL.md` 位元組數嚴格小於基準版才保留；檔案變大卻沒改善則一律退回（`REVERT`）。
 
 > [!TIP]
 > **🔧 Know-how｜什麼是「Size-based Ratchet（容量棘輪機制）」？**

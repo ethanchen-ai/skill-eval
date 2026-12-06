@@ -44,13 +44,13 @@ python "SKILL_DIR/scripts/prepare_eval.py" init-runs --template "EVAL_DIR/templa
 Run one fresh subagent per `eval_manifest.json` row using its `ExecutorPrompt` in `WorkDir`, then record `ConvID`. For open-ended tasks without a deterministic verifier, run 3-judge blind comparison:
 ```powershell
 python "SKILL_DIR/scripts/prepare_eval.py" blind-pair --manifest "EVAL_DIR/eval_manifest.json" --skill-dir "EVAL_DIR/skill_snapshot/TARGET_SKILL_NAME" --out-dir "EVAL_DIR/blind"
-python "SKILL_DIR/scripts/summarize_eval.py" tally --key "EVAL_DIR/blind/blind_key.json" --votes-dir "EVAL_DIR/blind/votes" --old-skill "OLD_SKILL_DIR" --new-skill "TARGET_SKILL_DIR" --strict-facts
+python "SKILL_DIR/scripts/summarize_eval.py" tally --key "EVAL_DIR/blind/blind_key.json" --votes-dir "EVAL_DIR/blind/votes" --baseline-skill "BASELINE_SKILL_DIR" --candidate-skill "TARGET_SKILL_DIR" --hold-on-dispute
 ```
 
 ### 4. Multi-Harness Collect, Token-ROI Report & Size Ratchet (Layer 4)
 ```powershell
 python "SKILL_DIR/scripts/summarize_eval.py" collect --manifest "EVAL_DIR/eval_manifest.json" --harness auto --out "EVAL_DIR/results.csv" --out-diagnostics "EVAL_DIR/optimizer_feedback.json"
-python "SKILL_DIR/scripts/summarize_eval.py" report --csv "EVAL_DIR/results.csv" --lint-json "EVAL_DIR/layer1_lint.json" --trigger-json "EVAL_DIR/layer2_trigger.json" --baseline "EVAL_DIR/baseline_results.csv" --old-skill "OLD_SKILL_DIR" --new-skill "TARGET_SKILL_DIR" --history-tsv "EVAL_DIR/history.tsv" --out "EVAL_DIR/report.md"
+python "SKILL_DIR/scripts/summarize_eval.py" report --csv "EVAL_DIR/results.csv" --lint-json "EVAL_DIR/layer1_lint.json" --trigger-json "EVAL_DIR/layer2_trigger.json" --baseline "EVAL_DIR/baseline_results.csv" --baseline-skill "BASELINE_SKILL_DIR" --candidate-skill "TARGET_SKILL_DIR" --history-tsv "EVAL_DIR/history.tsv" --out "EVAL_DIR/report.md"
 ```
 
 ## Guardrails

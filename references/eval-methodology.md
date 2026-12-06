@@ -16,7 +16,7 @@ Just like a polished resume cannot prove someone can ship production code, `skil
 
 | Stage | Command | What It Verifies |
 | :---: | :--- | :--- |
-| **E0** | `validate_skill.py` (zero tokens) | **Static Check**: Valid YAML frontmatter, no dead links or risky commands, and format spec compatibility across AI tools. |
+| **E0** | `validate_skill.py` (zero tokens) | **Static Check**: Valid YAML frontmatter, no dead links or risky commands, and lightweight description-length/UTF-16 harness checks (aligned with the Agent Skills spec and [NVIDIA SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator) thresholds). |
 | **E1** | `score-triggers` | **Trigger Routing Test**: Tests whether the agent invokes the skill when appropriate—and avoids false triggers—among installed neighbor skills (`F1` score). |
 | **E2** | Isolated A/B or Blind Pairwise | **Live Task Benchmark**: Runs identical tasks **without the skill (Off)** vs. **with the skill (On)** across models to measure pass rate, speed, and token usage. |
 | **E3** | Live Production Run | **Real-World Sign-Off**: Manual verification of safety and external side effects in a real environment. |
@@ -187,12 +187,12 @@ To prevent static-lint inflation, `skill-eval` caps overall Grade at **`C`** whe
 
 ## 5. Blind Pairwise Judging & Size-based Ratchet
 
-For open-ended or subjective skills (writing, design, analysis) without a programmatic verifier, **Stage E2** uses blind pairwise judging paired with [**Ratchet**](https://arxiv.org/abs/2605.22148) and CI/CD-style **Size-based Ratchet** rules:
+For open-ended or subjective skills (writing, design, analysis) without a programmatic verifier, **Stage E2** uses blind pairwise judging paired with [**SSO**](https://arxiv.org/abs/2607.28777), [**Ratchet**](https://arxiv.org/abs/2605.22148), and size-based tie-breaking rules inspired by [`darwin-skill` 3.0](https://github.com/alchaincyf/darwin-skill):
 
-1. **Blind Pair Packaging (`prepare_eval.py blind-pair`)**: Strips `transcript.*` and `timing.json`, redacts workspace paths, and randomizes `A/B` order per judge and per case. Only Judge 1 receives `--skill-dir` to verify that cited scripts or flags actually exist.
+1. **Blind Pair Packaging (`prepare_eval.py blind-pair`)**: Strips `transcript.*` and `timing.json`, redacts workspace paths, and randomizes `A/B` order per judge and per case. When `--skill-dir` is passed, every judge receives the same symmetric, path-free inventory of bundled `scripts/` and `references/` filenames so legitimate bundled tools are not mistaken for hallucinations.
 2. **3-Judge Tally (`summarize_eval.py tally`)**:
-   - **Fact-Claim Override**: With `--strict-facts`, any verifiable `fact_claim` dispute pauses the decision to `HOLD_FOR_FACT_CHECK` for human verification instead of letting majority votes override facts.
-   - **Tie-Goes-To-Shorter**: On a tie, the candidate is kept **only** if `SKILL.md` byte size strictly decreased (`new_bytes < old_bytes`); otherwise `REVERT`.
+   - **Dispute Hold (`--hold-on-dispute`)**: When enabled, any verifiable `disputed_claims` entry pauses the decision to `HOLD_FOR_VERIFICATION` for human verification instead of letting majority votes override facts.
+   - **Tie-Goes-To-Shorter**: When `--baseline-skill` and `--candidate-skill` are provided, a tie is kept **only** if `SKILL.md` byte size strictly decreased (`candidate_bytes < baseline_bytes`); otherwise `REVERT`.
 
 > [!TIP]
 > **🔧 Know-how | What Is a Size-based Ratchet (`report --baseline`)?**

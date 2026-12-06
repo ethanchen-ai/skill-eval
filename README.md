@@ -62,6 +62,18 @@ python scripts/summarize_eval.py report --csv eval_out/results.csv --lint-json e
 
 For scoring rules, blind pairwise judging, trigger testing, and regression gates, see [references/eval-methodology.md](./references/eval-methodology.md).
 
+## Related Work & Acknowledgments
+
+`skill-eval` focuses on **zero-dependency local Token-ROI benchmarking** (multi-harness session log parsing, `ETPS`, `5h Quota Stretch`, and `Model Downgrade Savings`) and complements broader skill tooling:
+
+| Project | Primary Focus | Relationship to `skill-eval` |
+| :--- | :--- | :--- |
+| [**NVIDIA/SkillEvaluator**](https://github.com/NVIDIA/SkillEvaluator) | Enterprise CI/CD gates, 500+ security rules, semantic deduplication & Docker sandbox eval | Inspired our zero-lift grade cap (ACES, arXiv:2608.20614) and lightweight UTF-16 harness threshold check. |
+| [**alchaincyf/darwin-skill**](https://github.com/alchaincyf/darwin-skill) | Autonomous skill evolution loop (hypothesize → edit → blind judge → keep/revert) | Inspired our `E0–E3` evidence framing, neighbor-aware trigger testing, blind pairwise judging, and tie-goes-to-shorter ratchet. |
+| **`ethanchen-ai/skill-eval`** | Local multi-harness log parsing, subscription Token-ROI (`ETPS`), and cross-model downgrade savings | Lightweight evaluator (pure Python stdlib, no Docker/API key) built to verify whether a skill saves quota and time locally. |
+
+See [references/eval-methodology.md](./references/eval-methodology.md#further-reading-references--repos-verified-as-of-2026-12-06) for the full list of academic papers and open-source references.
+
 ## License
 
 MIT License — see [LICENSE](./LICENSE).

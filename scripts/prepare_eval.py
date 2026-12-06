@@ -404,6 +404,19 @@ def _copy_redacted_outputs(src_dir: Path, dest_dir: Path, redact_tokens: List[st
             shutil.copy2(p, out_p)
 
 
+def _collect_bundled_assets(skill_dir: Path) -> List[str]:
+    """Collect relative paths of bundled scripts/references without exposing host paths."""
+    assets: List[str] = []
+    for sub in ("scripts", "references"):
+        root = skill_dir / sub
+        if not root.is_dir():
+            continue
+        for p in sorted(root.rglob("*")):
+            if p.is_file() and not any(part in {".git", "__pycache__"} for part in p.parts):
+                assets.append(p.relative_to(skill_dir).as_posix())
+    return assets
+
+
 def cmd_blind_pair(args: argparse.Namespace) -> int:
     out_dir = Path(args.out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -418,8 +431,12 @@ def cmd_blind_pair(args: argparse.Namespace) -> int:
 
     cases: List[Dict[str, Any]] = []
     redact_tokens: List[str] = []
+    bundled_assets: List[str] = []
     if args.skill_dir:
-        redact_tokens.append(str(Path(args.skill_dir).resolve()))
+        s_dir = Path(args.skill_dir).resolve()
+        redact_tokens.append(str(s_dir))
+        if s_dir.is_dir():
+            bundled_assets = _collect_bundled_assets(s_dir)
 
     if args.manifest:
         mpath = Path(args.manifest).resolve()
@@ -524,28 +541,28 @@ def cmd_blind_pair(args: argparse.Namespace) -> int:
                 f"- Checks:\n{checks_txt}"
             )
 
-        fact_clause = ""
-        if j_idx == 1 and args.skill_dir:
-            s_verify = str(Path(args.skill_dir).resolve())
-            fact_clause = (
-                f"\n- **Fact Verification Access (Judge 1 only)**: Bundled skill scripts/references reside at `{s_verify}`. "
-                "Verify whether commands/scripts cited in outputs actually exist there before flagging fabricated tools.\n"
+        asset_clause = ""
+        if bundled_assets:
+            asset_list = ", ".join(f"`{a}`" for a in bundled_assets)
+            asset_clause = (
+                f"\n- **Bundled Skill Assets (Read-Only Inventory)**: This skill ships the following relative files: {asset_list}. "
+                "Do not flag references to these bundled files as fabricated tools.\n"
             )
 
         vote_out = votes_dir / f"{j_name}.json"
         j_prompt = (
-            f"# Blind Pairwise Judge Instructions ({j_name})\n\n"
-            "Compare outputs `A` and `B` for each case purely on task completion and correctness. "
-            "Do NOT guess which side used a skill, and do NOT inspect any directory outside your assigned judge folder.\n"
-            "Randomize preference strictly on real differences; choose `tie` if outputs are materially equivalent.\n"
-            f"{fact_clause}\n"
+            f"# Blind Pairwise Evaluation ({j_name})\n\n"
+            "Evaluate anonymized outputs `A` and `B` for each case strictly on task correctness and completeness. "
+            "Do NOT infer which side used a skill, and do NOT inspect any directory outside your assigned judge folder.\n"
+            "Select `tie` when both outputs are materially equivalent.\n"
+            f"{asset_clause}\n"
             "## Cases\n\n"
             + "\n\n".join(case_sections)
             + f"\n\n## Output Format\nWrite a JSON array to `{vote_out}`:\n"
             "```json\n"
             "[\n"
-            '  {"case_id": "<case_id>", "prefer": "A|B|tie", "margin": "clear|slight", '
-            '"A_checks_passed": 0, "B_checks_passed": 0, "reason": "1-sentence evidence", "fact_claim": ""}\n'
+            '  {"case_id": "<case_id>", "winner": "A|B|tie", "confidence": "high|low", '
+            '"checks_score": {"A": 0, "B": 0}, "disputed_claims": [], "rationale": "1-sentence evidence"}\n'
             "]\n"
             "```\n"
         )
@@ -599,7 +616,7 @@ def main() -> int:
     p_pair.add_argument("--dir-b", default="", help="Candidate output directory (when not using --manifest)")
     p_pair.add_argument("--judges", type=int, default=3, help="Number of blind judges (default: 3)")
     p_pair.add_argument("--checks-json", default="", help="Optional JSON mapping task IDs to check lists")
-    p_pair.add_argument("--skill-dir", default="", help="Optional skill dir path disclosed to Judge 1 for fact checks")
+    p_pair.add_argument("--skill-dir", default="", help="Optional skill dir to generate a symmetric path-free inventory of bundled scripts/references")
     p_pair.add_argument("--seed", type=int, default=42, help="Random seed (default: 42)")
     p_pair.set_defaults(func=cmd_blind_pair)
 

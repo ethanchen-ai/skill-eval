@@ -62,6 +62,18 @@ python scripts/summarize_eval.py report --csv eval_out/results.csv --lint-json e
 
 詳細評分規則、盲測評分、觸發率測試與版本回歸檢查，請見 [references/eval-methodology.zh-TW.md](./references/eval-methodology.zh-TW.md)。
 
+## 相關專案與致謝
+
+`skill-eval` 專注於**零外部依賴的本機 Token-ROI 基準實測**（多工具本機日誌自動解析、`ETPS`、`5h Quota Stretch` 與輕量模型替代效益），與社群中其他優秀工具形成互補：
+
+| 專案 | 核心定位 | 與 `skill-eval` 的關聯與靈感來源 |
+| :--- | :--- | :--- |
+| [**NVIDIA/SkillEvaluator**](https://github.com/NVIDIA/SkillEvaluator) | 企業級 CI/CD 閘門、500+ 安全規則、語意去重與 Docker 沙盒評測 | 啟發了實測無增益封頂設計（ACES，arXiv:2608.20614）與輕量級 UTF-16 跨工具描述長度檢查。 |
+| [**alchaincyf/darwin-skill**](https://github.com/alchaincyf/darwin-skill) | 自主 Skill 進化閉環（提出假設 → 改寫 → 盲評棘輪 → 保留/回滾） | 啟發了 `E0–E3` 證據分級、鄰居競爭觸發測試、盲測兩兩比較與平手取短的容量棘輪機制。 |
+| **`ethanchen-ai/skill-eval`** | 多工具本機日誌解析、訂閱制 Token-ROI（`ETPS`）與跨模型降級省額度實測 | 純 Python 標準函式庫輕量評測套件（免 Docker／API Key），專注驗證 Skill 本機實戰的省時省額度效益。 |
+
+完整參考論文與開源專案列表請見 [references/eval-methodology.zh-TW.md](./references/eval-methodology.zh-TW.md)。
+
 ## 授權
 
 MIT License — 詳見 [LICENSE](./LICENSE)。

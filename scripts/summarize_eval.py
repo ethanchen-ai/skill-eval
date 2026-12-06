@@ -1048,9 +1048,9 @@ def cmd_report(args: argparse.Namespace) -> int:
         if diag_notes:
             lines.extend(["", "### Diagnostic Notes", ""] + diag_notes)
 
-        if args.old_skill and args.new_skill:
-            op = Path(args.old_skill)
-            np = Path(args.new_skill)
+        if args.baseline_skill and args.candidate_skill:
+            op = Path(args.baseline_skill)
+            np = Path(args.candidate_skill)
             if op.is_dir():
                 op = op / "SKILL.md"
             if np.is_dir():
@@ -1166,7 +1166,7 @@ def cmd_tally(args: argparse.Namespace) -> int:
     case_results: List[Dict[str, Any]] = []
     wins = losses = ties = 0
     cand_checks_total = base_checks_total = 0
-    fact_claims: List[Dict[str, str]] = []
+    disputed_claims: List[Dict[str, str]] = []
     rerun_cases: List[str] = []
 
     for cid, j_mapping in sorted(cases_map.items()):
@@ -1176,7 +1176,7 @@ def cmd_tally(args: argparse.Namespace) -> int:
             v = votes_by_judge.get(j_name, {}).get(cid)
             if not v:
                 continue
-            pref = str(v.get("prefer", "tie")).strip().upper()
+            pref = str(v.get("winner", "tie")).strip().upper()
             if pref in {"A", "B"}:
                 role = ab_map.get(pref, "")
                 if role == "candidate":
@@ -1186,8 +1186,9 @@ def cmd_tally(args: argparse.Namespace) -> int:
             else:
                 t_votes += 1
 
-            a_chk = int(v.get("A_checks_passed") or 0)
-            b_chk_val = int(v.get("B_checks_passed") or 0)
+            chk_obj = v.get("checks_score") if isinstance(v.get("checks_score"), dict) else {}
+            a_chk = int(chk_obj.get("A") or 0)
+            b_chk_val = int(chk_obj.get("B") or 0)
             if ab_map.get("A") == "candidate":
                 c_chk += a_chk
                 b_chk += b_chk_val
@@ -1195,9 +1196,13 @@ def cmd_tally(args: argparse.Namespace) -> int:
                 b_chk += a_chk
                 c_chk += b_chk_val
 
-            fc = str(v.get("fact_claim") or "").strip()
-            if fc:
-                fact_claims.append({"case_id": cid, "judge": j_name, "fact_claim": fc})
+            raw_claims = v.get("disputed_claims") or []
+            if isinstance(raw_claims, str):
+                raw_claims = [raw_claims] if raw_claims.strip() else []
+            for claim in raw_claims:
+                c_txt = str(claim or "").strip()
+                if c_txt:
+                    disputed_claims.append({"case_id": cid, "judge": j_name, "claim": c_txt})
 
         if c_votes > b_votes:
             outcome = "candidate_win"
@@ -1224,17 +1229,17 @@ def cmd_tally(args: argparse.Namespace) -> int:
             "baseline_checks_sum": b_chk,
         })
 
-    old_bytes = _skill_md_bytes(args.old_skill)
-    new_bytes = _skill_md_bytes(args.new_skill)
+    base_bytes = _skill_md_bytes(args.baseline_skill)
+    cand_bytes = _skill_md_bytes(args.candidate_skill)
     checks_regressed = cand_checks_total < base_checks_total
 
-    if args.strict_facts and fact_claims:
-        decision = "HOLD_FOR_FACT_CHECK"
+    if args.hold_on_dispute and disputed_claims:
+        decision = "HOLD_FOR_VERIFICATION"
     elif checks_regressed:
         decision = "REVERT"
     elif wins > losses:
         decision = "KEEP"
-    elif wins == losses and old_bytes is not None and new_bytes is not None and new_bytes < old_bytes:
+    elif wins == losses and base_bytes is not None and cand_bytes is not None and cand_bytes < base_bytes:
         decision = "KEEP (tie-breaker: shorter SKILL.md)"
     else:
         decision = "REVERT"
@@ -1246,10 +1251,10 @@ def cmd_tally(args: argparse.Namespace) -> int:
         "ties": ties,
         "candidate_checks_sum": cand_checks_total,
         "baseline_checks_sum": base_checks_total,
-        "old_skill_bytes": old_bytes,
-        "new_skill_bytes": new_bytes,
+        "baseline_skill_bytes": base_bytes,
+        "candidate_skill_bytes": cand_bytes,
         "rerun_recommended": rerun_cases if abs(wins - losses) == 1 else [],
-        "fact_claims": fact_claims,
+        "disputed_claims": disputed_claims,
         "cases": case_results,
     }
 
@@ -1264,10 +1269,10 @@ def cmd_tally(args: argparse.Namespace) -> int:
         f"- **Decision**: **{decision}** ({wins}W / {ties}T / {losses}L)",
         f"- **Checks Sum**: Candidate `{cand_checks_total}` vs Baseline `{base_checks_total}`",
     ]
-    if old_bytes is not None and new_bytes is not None:
-        md_lines.append(f"- **SKILL.md Size**: {old_bytes} -> {new_bytes} bytes")
-    if fact_claims:
-        md_lines.append(f"- **Fact Claims ({len(fact_claims)})**: verify before finalizing!")
+    if base_bytes is not None and cand_bytes is not None:
+        md_lines.append(f"- **SKILL.md Size**: {base_bytes} -> {cand_bytes} bytes")
+    if disputed_claims:
+        md_lines.append(f"- **Disputed Claims ({len(disputed_claims)})**: verify before finalizing!")
     if args.out_md:
         mp = Path(args.out_md).resolve()
         mp.parent.mkdir(parents=True, exist_ok=True)
@@ -1306,9 +1311,9 @@ def main() -> int:
     p_tal = sub.add_parser("tally", help="Unblind and tally judge votes with Tie-Goes-To-Shorter")
     p_tal.add_argument("--key", required=True, help="Path to blind_key.json from prepare_eval.py blind-pair")
     p_tal.add_argument("--votes-dir", required=True, help="Directory containing j1.json, j2.json, ...")
-    p_tal.add_argument("--old-skill", default="", help="Optional baseline SKILL.md or directory for size tie-breaker")
-    p_tal.add_argument("--new-skill", default="", help="Optional candidate SKILL.md or directory for size tie-breaker")
-    p_tal.add_argument("--strict-facts", action="store_true", help="Hold decision if any fact_claim is reported")
+    p_tal.add_argument("--baseline-skill", default="", help="Optional baseline SKILL.md or directory for size tie-breaker")
+    p_tal.add_argument("--candidate-skill", default="", help="Optional candidate SKILL.md or directory for size tie-breaker")
+    p_tal.add_argument("--hold-on-dispute", action="store_true", help="Hold decision if any disputed_claims are reported")
     p_tal.add_argument("--out", default="", help="Optional JSON output path")
     p_tal.add_argument("--out-md", default="", help="Optional Markdown summary output path")
     p_tal.add_argument("--json", action="store_true", help="Print JSON output to stdout")
@@ -1321,8 +1326,8 @@ def main() -> int:
     p_rep.add_argument("--out", default="", help="Optional output Markdown report path")
     p_rep.add_argument("--baseline", default="", help="Optional baseline results.csv for Ratchet gate")
     p_rep.add_argument("--max-token-regression", type=float, default=0.20, help="Max allowed token increase ratio (default: 0.20)")
-    p_rep.add_argument("--old-skill", default="", help="Optional baseline SKILL.md or dir for Size Ratchet")
-    p_rep.add_argument("--new-skill", default="", help="Optional new SKILL.md or dir for Size Ratchet")
+    p_rep.add_argument("--baseline-skill", default="", help="Optional baseline SKILL.md or dir for Size Ratchet")
+    p_rep.add_argument("--candidate-skill", default="", help="Optional candidate SKILL.md or dir for Size Ratchet")
     p_rep.add_argument("--max-skill-growth", type=float, default=0.10, help="Max SKILL.md byte growth without Pass Rate lift (default: 0.10)")
     p_rep.add_argument("--history-tsv", default="", help="Optional history.tsv path to append run record")
     p_rep.set_defaults(func=cmd_report)

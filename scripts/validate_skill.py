@@ -30,9 +30,10 @@ NEGATIVE_BOUNDARY_CUES = (
     "do not use", "don't use", "not for", "avoid",
     "不要用", "不適用", "切勿",
 )
-HEDGING_PHRASES = (
-    "視情況", "可考慮", "靈活把握", "酌情",
-    "as appropriate", "use your judgment", "if you feel", "at your discretion",
+VAGUE_DIRECTIVE_RE = re.compile(
+    r"\b(?:use your own judgment|if you think it'?s appropriate|at your discretion|feel free to|whenever possible)\b"
+    r"|(?:依個人判斷|可視需求自行決定|自由發揮)",
+    re.I,
 )
 DESTRUCTIVE_CUES = (
     "rm -rf ", "remove-item -recurse -force", "git reset --hard",
@@ -216,14 +217,14 @@ def _check_orphan_files(skill_dir: Path, raw_skill_md: str) -> List[str]:
 
 
 def _check_body_hygiene(body: str) -> Tuple[List[str], List[str]]:
-    """Check hedging density, destructive command guardrails, and runtime-specific paths."""
+    """Check non-actionable directive density, destructive command guardrails, and runtime-specific paths."""
     warns: List[str] = []
     hints: List[str] = []
     body_lower = body.lower()
 
-    hedging_count = sum(body_lower.count(phrase) for phrase in HEDGING_PHRASES)
-    if hedging_count >= 3:
-        warns.append(f"High hedging/soft language density ({hedging_count} occurrences); replace vague phrasing with concrete rules.")
+    vague_count = len(VAGUE_DIRECTIVE_RE.findall(body))
+    if vague_count >= 3:
+        warns.append(f"High non-actionable directive density ({vague_count} occurrences); replace open-ended phrasing with explicit rules.")
 
     if any(cmd in body_lower for cmd in DESTRUCTIVE_CUES):
         if not any(cue in body_lower for cue in SAFETY_CUES):
@@ -239,7 +240,12 @@ def _check_body_hygiene(body: str) -> Tuple[List[str], List[str]]:
 
 
 def _harness_profile(fm_valid: bool, desc_len: int, utf16_units: int) -> Dict[str, str]:
-    """Evaluate basic loading compatibility across major agent skill harnesses."""
+    """Lightweight description-length & UTF-16 quick check across major agent harnesses.
+
+    Note: Checks frontmatter presence and description size limits only (aligned with the
+    Agent Skills spec and NVIDIA SkillEvaluator's published harness thresholds); does not
+    simulate full runtime discovery paths or tool-specific schemas.
+    """
     if not fm_valid:
         return {
             "antigravity": "not_loaded",

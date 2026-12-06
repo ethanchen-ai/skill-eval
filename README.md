@@ -22,7 +22,7 @@ Installing a skill adds context tokens to every prompt. `skill-eval` helps you v
 Tested locally on **Gemini** via Antigravity (`2` models × `2` tasks × `Off/On` × `3` trials = `24` runs):
 
 - **Models**: `flash_lite` (lightweight) vs. `pro` (frontier)
-- **Tasks**: `T1` (losslessly embed provenance metadata into PNG/JPEG) & `T4` (losslessly strip metadata before publishing)
+- **Tasks**: `T1` & `T4` (`figure-provenance` tasks 1 & 2)
 
 > **Score**: **10.0 / 10.0** (Grade **A**) · **Payback**: `SKILL.md` costs `~1,011 tokens`, saving a median of **18,840 tokens/run** (**18.6x payback**)
 

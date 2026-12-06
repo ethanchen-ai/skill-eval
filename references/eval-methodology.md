@@ -153,7 +153,7 @@ Sums all `UncachedInput + Output` tokens across all `k` trials (including failed
 | **Layer 3b: On-vs-Off Impact Gain** | **E2** | **2.5** | Average cell score `r ∈ [0, 1]` across all `(Tier, Task)` A/B pairs multiplied by `2.5` (details below). |
 
 <details>
-<summary>Expand Layer 3b (2.5 pts) exact formula & grade thresholds</summary>
+<summary>Expand Layer 3b (2.5 pts) exact formula</summary>
 
 For each `(Tier, Task)` pair with both `Off` and `On` trials, compute `r ∈ [0, 1]`:
 
@@ -169,9 +169,17 @@ For each `(Tier, Task)` pair with both `Off` and `On` trials, compute `r ∈ [0,
      - If `eff_avg >= 0.40`: `eff_ratio = 1.0`.
 4. **Combine**: If `rel_lift > 0`, `r = max(rel_ratio, eff_ratio)`; else `r = eff_ratio`. Multiply the mean `r` across all pairs by `2.5`.
 
-**Grade Thresholds**: `A` (9.0–10.0), `B` (8.0–8.9), `C` (7.0–7.9), `D` (6.0–6.9), `F` (< 6.0).
-
 </details>
+
+### Grade Thresholds (`A–F`)
+
+| Grade | Score | Meaning & Recommendation |
+| :---: | :---: | :--- |
+| **A** | `9.0 – 10.0` | **Production-ready**: high reliability and clear measurable gain over baseline. |
+| **B** | `8.0 – 8.9` | **Solid**: ready to use with minor polish opportunities (review warnings or lower-gain cells). |
+| **C** | `7.0 – 7.9` | **Usable but inconsistent**: tighten scripts, guardrails, or triggers; also the hard cap when E2 shows zero runtime lift. |
+| **D** | `6.0 – 6.9` | **Needs major revision**: do not ship as-is; also the hard cap when a hardcoded secret is detected. |
+| **F** | `< 6.0` | **Failing**: spec errors, frequent task failures, or negative A/B impact. |
 
 To prevent static-lint inflation, `skill-eval` caps overall Grade at **`C`** whenever E2 shows zero runtime lift:
 

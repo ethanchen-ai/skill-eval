@@ -74,7 +74,7 @@ For scoring rules, trigger testing, and optional read-only regression gates, see
 
 ## Related Work & Acknowledgments
 
-`skill-eval` focuses on **zero-dependency local Token-ROI benchmarking for workflow skills** (multi-harness session log parsing, `ETPS`, `5h Quota Stretch`, and `Model Downgrade Savings`) and complements broader skill tooling:
+`skill-eval` focuses on **zero-dependency local Token-ROI benchmarking for workflow skills** (multi-harness session log parsing, `ETPS`, `Quota Stretch`, and `Model Downgrade Savings`) and complements broader skill tooling:
 
 | Project | Primary Focus | Relationship to `skill-eval` |
 | :--- | :--- | :--- |

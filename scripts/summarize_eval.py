@@ -6,7 +6,7 @@ Layer 2, 3 & 4 Trigger Scorer, Multi-Harness Transcript Collector, Token-ROI Pro
 Subcommands:
   score-triggers  Compute Precision/Recall/F1 & Neighbor Confusion Matrix
   collect         Parse Antigravity / Claude Code / Codex / Gemini CLI logs -> results.csv
-  report          Compute 0-10 score, Pass-Only Tokens, ETPS, 5h Quota Stretch & Regression Gate
+  report          Compute 0-10 score, Pass-Only Tokens, ETPS, Quota Stretch & Regression Gate
 
 Zero external dependencies (Python 3.8+ standard library only).
 """
@@ -986,9 +986,9 @@ def cmd_report(args: argparse.Namespace) -> int:
 
         lines.extend([
             "",
-            "## 2. On vs. Off Token-ROI & 5h Quota Impact",
+            "## 2. On vs. Off Token-ROI & Quota Impact",
             "",
-            "| Tier | Task | Pass Rate (Off -> On) | Hake Gain (g) | Total Tokens Delta | Pass-Only Tokens Delta | Output Tokens Delta | ETPS Delta | 5h Quota Stretch | Wall Time Delta | Note |",
+            "| Tier | Task | Pass Rate (Off -> On) | Hake Gain (g) | Total Tokens Delta | Pass-Only Tokens Delta | Output Tokens Delta | ETPS Delta | Quota Stretch | Wall Time Delta | Note |",
             "| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |",
         ])
         diag_notes: List[str] = []
@@ -1008,7 +1008,7 @@ def cmd_report(args: argparse.Namespace) -> int:
 
             note = ""
             if off["pass_rate"] < 1.0 and on["pass_rate"] == 1.0:
-                note = "Reliability lift (Off had retry waste; Pass-Only & ETPS show true 5h quota savings)"
+                note = "Reliability lift (Off had retry waste; Pass-Only & ETPS show true quota savings)"
             if off["pass_rate"] == 1.0 and on["pass_rate"] == 1.0:
                 t_chg = abs(on["tot_med"] - off["tot_med"]) / off["tot_med"] if off["tot_med"] > 0 else 0.0
                 d_chg = abs(on["dur_med"] - off["dur_med"]) / off["dur_med"] if off["dur_med"] > 0 else 0.0

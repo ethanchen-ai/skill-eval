@@ -19,9 +19,9 @@
 
 ## 適用與不適用的 Skill 類型
 
-| 適配度 | 類型 | 常見例子 |
+| 適用性 | 類型 | 常見例子 |
 | :--- | :--- | :--- |
-| **適合** | **有客觀對錯標準的 Workflow 型 Skill** | 函式庫／CLI／API 參考、資料抓取與分析、產品驗證、程式碼鷹架、CI／維運 SOP |
+| **適合** | **有客觀對錯標準的 Workflow 型 Skill** | 函式庫／CLI／API 參考、資料抓取與分析、產品驗證、程式碼骨架、CI／維運 SOP |
 | **不適合** | **缺乏客觀標準的主觀／創作型 Skill** | 寫文章、簡報與視覺美化、摘要潤稿、語氣規範、開放式創意發想（建議改用 [`darwin-skill`](https://github.com/alchaincyf/darwin-skill)） |
 
 ## 實測案例：[`figure-provenance`](https://github.com/ethanchen-ai/figure-provenance)（Gemini 本機 24 次測試）
@@ -74,13 +74,13 @@ python scripts/summarize_eval.py report --csv eval_out/results.csv --lint-json e
 
 ## 相關專案與致謝
 
-`skill-eval` 專注於**零外部依賴的 Workflow 型 Skill 本機 Token-ROI 實測**（多工具本機日誌自動解析、`ETPS`、`5h Quota Stretch` 與輕量模型替代效益），與社群中其他優秀工具形成互補：
+`skill-eval` 專注於**零外部依賴的 Workflow 型 Skill 本機 Token-ROI 實測**（多工具本機日誌自動解析、`ETPS`、額度放大倍數與輕量模型替代效果），與社群中其他優秀工具形成互補：
 
 | 專案 | 核心定位 | 與 `skill-eval` 的關聯與靈感來源 |
 | :--- | :--- | :--- |
-| [**NVIDIA/SkillEvaluator**](https://github.com/NVIDIA/SkillEvaluator) | 企業級 CI/CD 閘門、500+ 安全規則、語意去重與 Docker 沙盒評測 | 啟發了實測無增益封頂設計（ACES，arXiv:2608.20614）與輕量級 UTF-16 跨工具描述長度檢查。 |
-| [**alchaincyf/darwin-skill**](https://github.com/alchaincyf/darwin-skill) | 自主 Skill 進化閉環與主觀創作類任務盲評 | 啟發了 `E0–E3` 證據分級、鄰居競爭觸發測試與容量回歸防膨脹概念。 |
-| **`ethanchen-ai/skill-eval`** | 多工具本機日誌解析、訂閱制 Token-ROI（`ETPS`）與跨模型降級省額度實測 | 純 Python 標準函式庫輕量評測套件（免 Docker／API Key），只負責量測與亮燈把關，不自動改寫檔案。 |
+| [**NVIDIA/SkillEvaluator**](https://github.com/NVIDIA/SkillEvaluator) | 企業級 CI/CD 閘門、500+ 安全規則、重複內容檢查與 Docker 沙盒評測 | 啟發了實測無提升時限制最高等第（C 級）的設計（ACES，arXiv:2608.20614）與輕量級 UTF-16 跨工具描述長度檢查。 |
+| [**alchaincyf/darwin-skill**](https://github.com/alchaincyf/darwin-skill) | 自動迭代優化 Skill 與主觀創作類任務盲評 | 啟發了 `E0–E3` 證據分級、多 Skill 混測觸發準確率與防止檔案越改越肥的把關概念。 |
+| **`ethanchen-ai/skill-eval`** | 多工具本機日誌解析、訂閱制 Token-ROI（`ETPS`）與用輕量模型取代大模型實測 | 純 Python 標準函式庫輕量評測套件（免 Docker／API Key），只負責量測與驗收把關，不自動改寫檔案。 |
 
 完整參考論文與開源專案列表請見 [references/eval-methodology.zh-TW.md](./references/eval-methodology.zh-TW.md)。
 

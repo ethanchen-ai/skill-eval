@@ -1,6 +1,6 @@
 ---
 name: skill-eval
-description: "Validate, benchmark, and measure Token-ROI of workflow-oriented Agent Skills (SKILL.md) with verifiable outputs across static/harness checks, neighbor-aware trigger F1, and cross-model On-vs-Off A/B trials. Use when auditing a workflow SKILL.md, measuring 5-hour subscription quota savings (Pass-Only Tokens, ETPS, Model Downgrade Savings), or gating version regressions. Do not use for creative/subjective skills (writing articles, slide styling, copywriting/polishing), cloud/API billing FinOps, or general software unit testing."
+description: "Validate, benchmark, and measure Token-ROI of workflow-oriented Agent Skills (SKILL.md) with verifiable outputs across static/harness checks, neighbor-aware trigger F1, and cross-model On-vs-Off A/B trials. Use when auditing a workflow SKILL.md, measuring subscription quota savings (Pass-Only Tokens, ETPS, Quota Stretch, Model Downgrade Savings), or gating version regressions. Do not use for creative/subjective skills (writing articles, slide styling, copywriting/polishing), cloud/API billing FinOps, or general software unit testing."
 license: MIT
 compatibility: "Requires Python 3.8+ (standard library only). Supports Antigravity, Claude Code, Codex, and Gemini CLI logs on Windows, macOS, and Linux."
 metadata:
@@ -12,8 +12,8 @@ metadata:
 
 # Skill Eval
 
-4-layer validation, `E0–E2` evidence-gated 0–10 scoring, and 5-hour quota Token-ROI profiling for **workflow-oriented Agent Skills** (verifiable tasks where a crisp skill cuts retries/tokens or lets a lightweight model replace a frontier model).
-Methodology (`E0–E3`, Pass-Only Tokens, `ETPS`, `5h Quota Stretch`, `Model Downgrade Savings`, read-only regression gate): [references/eval-methodology.md](./references/eval-methodology.md) | [繁體中文](./references/eval-methodology.zh-TW.md) (read only when asked about methodology).
+4-layer validation, `E0–E2` evidence-gated 0–10 scoring, and subscription quota Token-ROI profiling for **workflow-oriented Agent Skills** (verifiable tasks where a crisp skill cuts retries/tokens or lets a lightweight model replace a frontier model).
+Methodology (`E0–E3`, Pass-Only Tokens, `ETPS`, `Quota Stretch`, `Model Downgrade Savings`, read-only regression gate): [references/eval-methodology.md](./references/eval-methodology.md) | [繁體中文](./references/eval-methodology.zh-TW.md) (read only when asked about methodology).
 `SKILL_DIR` = `~/.gemini/config/skills/skill-eval`.
 
 ## Execution & Output Rules
@@ -52,4 +52,4 @@ python "SKILL_DIR/scripts/summarize_eval.py" report --csv "EVAL_DIR/results.csv"
 ## Guardrails
 1. **Isolation**: Always use fresh subagents, clean snapshots (`--skill-dir`), and isolated `runs/` workdirs.
 2. **Untrusted Skills**: Inspect third-party `scripts/` before executing with write access.
-3. **Fair Metrics**: Compare Pass Rate ($\text{pass@}k$, $\text{pass}^k$, Hake $g$) and **Pass-Only / ETPS (`5h Quota Stretch`)** before raw token medians.
+3. **Fair Metrics**: Compare Pass Rate ($\text{pass@}k$, $\text{pass}^k$, Hake $g$) and **Pass-Only / ETPS (`Quota Stretch`)** before raw token medians.

@@ -8,10 +8,7 @@
 
 ## 它幫你做什麼？
 
-每個 Skill 都會先多佔一筆上下文 Token。`skill-eval` 專注於**有明確步驟與客觀對錯標準的 Workflow 型 Skill**（補足模型原本要花大量重試、Token 或開旗艦模型才做得到的事），用三個步驟幫你驗證值不值得裝：
-
-> **適合**：有客觀對錯標準的 Workflow 型 Skill —— 函式庫／CLI／API 參考、資料抓取與分析、產品驗證、程式碼鷹架、CI／維運 SOP 等。
-> **不適合**：缺乏客觀對錯標準的主觀／創作型 Skill —— 寫文章、簡報與視覺美化、摘要潤稿、語氣規範、開放式創意發想或主觀程式碼品味評論（這類建議改用 [`darwin-skill`](https://github.com/alchaincyf/darwin-skill) 的盲評流程）。
+每個 Skill 都會先多佔一筆上下文 Token。`skill-eval` 用三個步驟幫你驗證這份 Skill 值不值得裝：
 
 1. **快速體檢（`validate_skill.py`）**
    不用花 Token，1 秒內先檢查 `SKILL.md` 是否符合各家 AI 工具（Antigravity、Claude Code、Codex、Copilot CLI、Gemini CLI）的載入規格，並抓出失效連結、多餘檔案與高風險指令；加上 `--scan-all` 可一次檢查整個資料夾裡的所有 Skill。
@@ -19,6 +16,13 @@
    建立乾淨隔離的測試資料夾，讓小模型與大模型分別在**沒裝 Skill（Off）**與**有裝 Skill（On）**的狀態下跑同一組任務。
 3. **自動讀紀錄與 0–10 評分（`summarize_eval.py`）**
    自動讀取 Antigravity、Claude Code、Codex CLI、Gemini CLI 的本機執行紀錄，算出通過率、每次成功消耗的 Token（`ETPS`）、速度變化，以及「輕量模型替代效果（小模型＋Skill 取代大模型）」。
+
+## 適用與不適用的 Skill 類型
+
+| 適配度 | 類型 | 常見例子 |
+| :--- | :--- | :--- |
+| **適合** | **有客觀對錯標準的 Workflow 型 Skill** | 函式庫／CLI／API 參考、資料抓取與分析、產品驗證、程式碼鷹架、CI／維運 SOP |
+| **不適合** | **缺乏客觀標準的主觀／創作型 Skill** | 寫文章、簡報與視覺美化、摘要潤稿、語氣規範、開放式創意發想（建議改用 [`darwin-skill`](https://github.com/alchaincyf/darwin-skill)） |
 
 ## 實測案例：[`figure-provenance`](https://github.com/ethanchen-ai/figure-provenance)（Gemini 本機 24 次測試）
 

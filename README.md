@@ -8,10 +8,7 @@ Test whether your **workflow-oriented Agent Skill (`SKILL.md`)** actually **redu
 
 ## What It Does
 
-Installing a skill adds context tokens to every prompt. `skill-eval` focuses on **deterministic, verifiable workflow skills** (tasks that otherwise cost a bare model heavy retries, tokens, or a frontier tier) and verifies whether a skill is worth installing in three steps:
-
-> **Best for**: Verifiable workflow skills — API/CLI references, data fetching & analysis, product verification, code scaffolding, and CI/ops runbooks with objective pass/fail checks.
-> **Not for**: Creative or subjective skills without objective ground truth — article writing, slide/visual design, copywriting/polishing, tone guidelines, or open-ended brainstorming (use [`darwin-skill`](https://github.com/alchaincyf/darwin-skill) for blind-judged evaluation instead).
+Installing a skill adds context tokens to every prompt. `skill-eval` verifies whether a skill is worth installing in three steps:
 
 1. **Quick Check (`validate_skill.py`)**
    Audits `SKILL.md` in under a second before spending any tokens — checks format spec compatibility across AI tools (Antigravity, Claude Code, Codex, Copilot CLI, Gemini CLI), catches broken links, unused files, and risky shell commands. Use `--scan-all` to audit an entire skills folder at once.
@@ -19,6 +16,13 @@ Installing a skill adds context tokens to every prompt. `skill-eval` focuses on 
    Sets up isolated workspaces to run the same tasks **without the skill (Off)** vs. **with the skill (On)** across small and large models.
 3. **Auto Log Parsing & 0–10 Report (`summarize_eval.py`)**
    Automatically reads local session logs from Antigravity, Claude Code, Codex CLI, or Gemini CLI, and scores the skill (`0–10`) on pass rate, token savings per successful run (`ETPS`), speed, and **Model Downgrade Savings** (whether a smaller model with the skill can replace a larger model).
+
+## Which Skills Fit Best
+
+| Fit | Skill Types | Examples |
+| :--- | :--- | :--- |
+| **Best for** | **Verifiable workflow skills** with objective pass/fail checks | API/CLI & library references, data fetching & analysis, product verification, code scaffolding, CI/ops runbooks |
+| **Not for** | **Creative or subjective skills** without objective ground truth | Article writing, slide/visual design, copywriting/polishing, tone guidelines, open-ended brainstorming (use [`darwin-skill`](https://github.com/alchaincyf/darwin-skill) instead) |
 
 ## Real Example: [`figure-provenance`](https://github.com/ethanchen-ai/figure-provenance) on Gemini (24 Local Runs)
 

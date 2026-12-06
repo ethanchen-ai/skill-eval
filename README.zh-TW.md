@@ -19,7 +19,10 @@
 
 ## 實測案例：[`figure-provenance`](https://github.com/ethanchen-ai/figure-provenance)（Gemini 本機 24 次測試）
 
-以下為透過 Antigravity 在 **Gemini**（`flash_lite` 與 `pro`）上實際執行的結果：
+以下為透過 Antigravity 在 **Gemini** 上實際執行的結果（`2` 模型 × `2` 任務 × 開/關 × 各 `3` 次 = `24` 次）：
+
+- **模型（Model）**：`flash_lite`（輕量模型）vs. `pro`（旗艦模型）
+- **任務（Task）**：`T1`（無損寫入圖片溯源資訊）與 `T4`（發布前無損清除中繼資料）
 
 > **總分**：**10.0 / 10.0**（**A** 級）· **回本倍數**：`SKILL.md` 佔 `~1,011 tokens`，每次執行中位數淨省 **18,840 tokens**（**18.6 倍回本**）
 

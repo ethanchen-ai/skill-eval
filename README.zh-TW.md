@@ -2,68 +2,64 @@
 
 [English](./README.md) | **繁體中文**
 
-一個 **以 Antigravity 為主（Antigravity-first）** 的 Agent Skill 與零依賴 Python CLI 工具，用來**量化評估安裝一個 Skill 後，對 AI Agent 消耗 Token 的效益、時間花費與任務成功率**。
+在自己電腦上實際跑 **關 Skill（Off）vs. 開 Skill（On）** 對照測試，確認你寫的 `SKILL.md` 裝上去後，是不是真的能**減少任務執行失敗、省下 Token、跑得更快**。
 
-![skill-eval concept](./assets/concept_eval.jpg)
+![skill-eval 概念圖](./assets/concept_eval.jpg)
 
-## 為什麼需要這個工具？
+## 它幫你做什麼？
 
-安裝每個 Skill 都會增加 Context 負擔（載入 `SKILL.md`）。`skill-eval` 透過跨模型、隔離執行的 **Skill OFF vs. Skill ON** 對照實驗（$k \ge 3$），用真實數據回答：**裝這個 Skill 到底省不省 Token、省不省時間？**
+每個 Skill 都會先多佔一筆上下文 Token。`skill-eval` 用三個步驟幫你驗證這份 Skill 值不值得裝：
 
-- **先驗成功率，再比成本**：先確認輸出正確（$\text{pass@}k$、$\text{pass}^k$），避免模型「快速做錯」反而看起來很省 Token。
-- **完整 Token 與耗時拆解**：記錄 Uncached Input、Cache Read、Output Tokens、總耗時與 Tool Calls（以中位數與區間呈現）。
-- **4 層驗證流程**：靜態資安檢查、觸發精確率 F1、跨模型 A/B 實測、0–10 總分與防退化閘門（Ratchet Gate）。
+1. **快速體檢（`validate_skill.py`）**
+   不用花 Token，1 秒內先檢查 `SKILL.md` 是否符合各家 AI 工具（Antigravity、Claude Code、Codex、Copilot CLI、Gemini CLI）的載入規格，並抓出失效連結、多餘檔案與高風險指令；加上 `--scan-all` 可一次檢查整個資料夾裡的所有 Skill。
+2. **本機開／關對照測試（`prepare_eval.py`）**
+   建立乾淨隔離的測試資料夾，讓小模型與大模型分別在**沒裝 Skill（Off）**與**有裝 Skill（On）**的狀態下跑同一組任務。
+3. **自動讀紀錄與 0–10 評分（`summarize_eval.py`）**
+   自動讀取 Antigravity、Claude Code、Codex CLI、Gemini CLI 的本機執行紀錄，算出通過率、每次成功消耗的 Token（`ETPS`）、速度變化，以及「輕量模型替代效果（小模型＋Skill 取代大模型）」。
 
-## 實測案例（[`figure-provenance`](https://github.com/ethanchen-ai/figure-provenance)，24 次獨立測試）
+## 實測案例：[`figure-provenance`](https://github.com/ethanchen-ai/figure-provenance)（本機 24 次測試）
 
-| 模型層級 | 任務 | 成功率 (Off → On) | 總 Token 中位數 | Output Tokens | 耗時中位數 |
-| :--- | :--- | :---: | :---: | :---: | :---: |
-| **Flash-Lite** | T1 無損嵌入 | 0% → **100%** | 39,401 → **21,408 (-46%)** | 1,699 → **583 (-66%)** | 17.0s → **8.0s (-53%)** |
-| **Flash-Lite** | T4 無損清除 | 33% → **100%** | 18,241* → **22,357** | 699* → **482 (-31%)** | 8.0s* → **7.0s** |
-| **Pro** | T1 無損嵌入 | 100% → **100%** | 85,802 → **44,957 (-48%)** | 24,060 → **7,067 (-71%)** | 157.0s → **50.0s (快 3.1 倍)** |
-| **Pro** | T4 無損清除 | 100% → **100%** | 87,745 → **68,058 (-22%)** | 29,271 → **10,640 (-64%)** | 157.0s → **70.0s (快 2.2 倍)** |
+> **總分**：**10.0 / 10.0**（**A** 級）· **回本倍數**：`SKILL.md` 佔 `~1,011 tokens`，每次執行中位數淨省 **18,840 tokens**（**18.6 倍回本**）
 
-*\*Flash-Lite T4 Off 組有 2/3 因有損重存 JPG 而快速失敗；唯一成功那次耗時 **20.0s**、消耗 **37,526 tokens**。*
+### 關 Skill（Off）vs. 開 Skill（On）結果
 
-## 平台支援說明
+| 模型 | 任務 | 通過率 | 每次成功 Token（ETPS） | 輸出 Token | 耗時 |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `flash_lite` | T1 | 0% → 100% | 解鎖成功（`0` → `20,569`） | -65.7% | -52.9% |
+| `flash_lite` | T4 | 33% → 100% | -70.9%（`73,952` → `21,497`） | -31.0% | -12.5% |
+| `pro` | T1 | 100% → 100% | -49.5%（`88,753` → `44,811`） | -70.6% | -68.2% |
+| `pro` | T4 | 100% → 100% | -23.7%（`90,150` → `68,747`） | -63.7% | -55.4% |
 
-各家平台的 Subagent 呼叫機制與 Log 格式不同，因此本工具定位為 **Antigravity-first**：
-- **Antigravity（完整自動化）**：原生支援 Subagent 隔離測試與 `summarize_eval.py collect` 自動解析 `transcript.jsonl`。
-- **其他平台（Claude Code / Gemini CLI / Codex / Cursor）**：`validate_skill.py`、`prepare_eval.py`、`score-triggers` 與 `report` 皆跨平台通用，只需自備標準 `results.csv` 即可產出報表。
+### 輕量模型替代效果（小模型＋Skill 取代大模型）
 
-## 安裝與快速使用
+| 對照組合 | 通過率 | 加速倍數 | 每次成功 Token（ETPS） | 輸出 Token |
+| :--- | :---: | :---: | :---: | :---: |
+| `pro` 關 → `flash_lite` 開（T1） | 100% → 100% | **快 19.6 倍** | **-76.8%** | **-97.6%** |
+| `pro` 關 → `flash_lite` 開（T4） | 100% → 100% | **快 22.4 倍** | **-76.2%** | **-98.4%** |
 
-需要 **Python 3.8+**（僅使用標準函式庫，無外部依賴）。
+## 快速開始
+
+需要 **Python 3.8+**。
 
 ```bash
 git clone https://github.com/ethanchen-ai/skill-eval.git ~/.gemini/config/skills/skill-eval
 ```
 
 ```bash
-# 1. 靜態規格、連結與資安檢查（直接給 0-10 分）
+# 1. 對單一 Skill 做靜態體檢（或加 --scan-all 掃描整個 skills 資料夾）
 python scripts/validate_skill.py /path/to/skill --out-md eval_out/audit.md
 
-# 2. 建立隔離 A/B 實驗環境（2 模型 x 2 任務 x Off/On x 各 3 遍）
-python scripts/prepare_eval.py init-runs --template eval_out/template --out-dir eval_out \
-  --models flash_lite,pro --tasks T1,T2 --conditions Off,On --reps 3
+# 2. 建立隔離的 Off vs. On 對照測試環境
+python scripts/prepare_eval.py init-runs --template eval_out/template --skill-dir /path/to/skill \
+  --out-dir eval_out --models flash_lite,pro --tasks T1,T2 --conditions Off,On --reps 3
 
-# 3. 收集 Antigravity Transcripts 並產出 0-10 分效益報告
-python scripts/summarize_eval.py collect --manifest eval_out/eval_manifest.json --out eval_out/results.csv
-python scripts/summarize_eval.py report --csv eval_out/results.csv --out eval_out/report.md
+# 3. 自動讀取本機紀錄並產出 0-10 Token-ROI 報告
+python scripts/summarize_eval.py collect --manifest eval_out/eval_manifest.json --harness auto --out eval_out/results.csv
+python scripts/summarize_eval.py report --csv eval_out/results.csv --lint-json eval_out/layer1_lint.json --out eval_out/report.md
 ```
 
-完整方法論（$\text{pass@}k$ vs. $\text{pass}^k$、10 分制公式與 9 維度審查表）見 [references/eval-methodology.md](./references/eval-methodology.md)。
+詳細評分規則、盲測評分、觸發率測試與版本回歸檢查，請見 [references/eval-methodology.zh-TW.md](./references/eval-methodology.zh-TW.md)。
 
-## Idea 來源與參考資料
+## 授權
 
-起心動念來自實測 [`figure-provenance`](https://github.com/ethanchen-ai/figure-provenance) 時想驗證「裝 Skill 多花的 Context Token 能不能靠省試錯與提速賺回來」，並整合以下工具與文章的精華：
-- **[Anthropic `skill-creator`](https://github.com/anthropics/skills/tree/main/skills/skill-creator)**：有／無 Skill 行為 A/B 實測
-- **[`darwin-skill`](https://github.com/alchaincyf/darwin-skill)**：9 維度文件品質評分 + Ratchet 迭代防退化
-- **[Microsoft `SkillOpt`](https://github.com/microsoft/SkillOpt)**：Validation Gate 驗證閘門與自動化調參概念
-- **[Anthropic Skill 撰寫最佳實踐](https://platform.claude.com/docs/zh-TW/agents-and-tools/agent-skills/best-practices)**：漸進式揭露、負面觸發測試與跨模型評估
-- **[Gemini CLI Agent Skills 最佳實踐](https://geminicli.com/docs/cli/skills-best-practices/)**：自由度分級與隔離邊界測試
-- **[Qiita：Agent Skills 評価ツール3種比較](https://qiita.com/Syoitu/items/78d45bee1160d059c972)** 與 **[Verb.tw：驗證與發布](https://verb.tw/tech/agent-skills-starter/agent-skills-04-validate-and-publish/)**：工具選型整理與發布前安全檢查
-
-## 授權條款
-
-採用 MIT License，詳見 [LICENSE](./LICENSE)。
+MIT License — 詳見 [LICENSE](./LICENSE)。

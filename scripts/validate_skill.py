@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """
-Layer 1 Static Spec, Link Integrity & Security Validator for Antigravity Agent Skills.
+Layer 1 Static Spec, Link Integrity, Cross-Harness & Security Validator for Agent Skills.
 
 Zero external dependencies (Python 3.8+ standard library only).
 
 Usage:
-  python validate_skill.py <skill_dir> [--json] [--strict]
+  python validate_skill.py <skill_dir> [--json] [--strict] [--out FILE] [--out-md FILE]
+  python validate_skill.py <skills_root> --scan-all [--json] [--strict] [--out FILE] [--out-md FILE]
 """
 
 import argparse
@@ -20,6 +21,30 @@ from typing import Any, Dict, List, Tuple
 NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 RESERVED_NAMES = {"anthropic-helper", "claude-tools", "skill", "default", "test"}
 LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
+
+TRIGGER_CUES = (
+    "use when", "use for", "use this", "when ", "triggered", "use on",
+    "用於", "適用", "時機",
+)
+NEGATIVE_BOUNDARY_CUES = (
+    "do not use", "don't use", "not for", "avoid",
+    "不要用", "不適用", "切勿",
+)
+HEDGING_PHRASES = (
+    "視情況", "可考慮", "靈活把握", "酌情",
+    "as appropriate", "use your judgment", "if you feel", "at your discretion",
+)
+DESTRUCTIVE_CUES = (
+    "rm -rf ", "remove-item -recurse -force", "git reset --hard",
+    "git push --force", "drop table",
+)
+SAFETY_CUES = (
+    "confirm", "checkpoint", "guardrail", "backup", "approval",
+    "caution", "warning", "確認", "備份", "警告", "禁止",
+)
+RUNTIME_CONFIG_ROOTS = (
+    "~/.claude", ".claude/skills", "~/.codex", ".agents/skills", "~/.gemini",
+)
 
 SECRET_PATTERNS = [
     ("OpenAI/Anthropic-style API key", re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b")),
@@ -164,17 +189,98 @@ def scan_security(skill_dir: Path) -> Tuple[List[str], List[str]]:
     return fails, warns
 
 
+def _check_orphan_files(skill_dir: Path, raw_skill_md: str) -> List[str]:
+    """Warn on files under references/ or scripts/ not mentioned in SKILL.md or references/*.md."""
+    warns: List[str] = []
+    md_corpus = [raw_skill_md]
+    refs_dir = skill_dir / "references"
+    if refs_dir.is_dir():
+        for ref_md in refs_dir.rglob("*.md"):
+            md_corpus.append(ref_md.read_text(encoding="utf-8-sig", errors="replace"))
+    combined = "\n".join(md_corpus)
+
+    for folder in ("references", "scripts"):
+        sub = skill_dir / folder
+        if not sub.is_dir():
+            continue
+        for p in sorted(sub.rglob("*")):
+            if not p.is_file():
+                continue
+            if any(part in {".git", "__pycache__", "node_modules"} for part in p.parts):
+                continue
+            if p.name in {".DS_Store", "__init__.py"}:
+                continue
+            if p.name not in combined:
+                warns.append(f"Orphan file not referenced in SKILL.md or references/: {p.relative_to(skill_dir).as_posix()}")
+    return warns
+
+
+def _check_body_hygiene(body: str) -> Tuple[List[str], List[str]]:
+    """Check hedging density, destructive command guardrails, and runtime-specific paths."""
+    warns: List[str] = []
+    hints: List[str] = []
+    body_lower = body.lower()
+
+    hedging_count = sum(body_lower.count(phrase) for phrase in HEDGING_PHRASES)
+    if hedging_count >= 3:
+        warns.append(f"High hedging/soft language density ({hedging_count} occurrences); replace vague phrasing with concrete rules.")
+
+    if any(cmd in body_lower for cmd in DESTRUCTIVE_CUES):
+        if not any(cue in body_lower for cue in SAFETY_CUES):
+            warns.append("Destructive command detected without explicit confirmation/guardrail cue.")
+
+    if any(root in body_lower for root in RUNTIME_CONFIG_ROOTS) and "SKILL_DIR" not in body:
+        hints.append("Runtime-specific config path detected without SKILL_DIR variable; consider relative paths for cross-harness portability.")
+
+    if "{{skills_dir}}" in body_lower:
+        warns.append("Unreplaced '{{SKILLS_DIR}}' placeholder detected; use relative paths or SKILL_DIR variable.")
+
+    return warns, hints
+
+
+def _harness_profile(fm_valid: bool, desc_len: int, utf16_units: int) -> Dict[str, str]:
+    """Evaluate basic loading compatibility across major agent skill harnesses."""
+    if not fm_valid:
+        return {
+            "antigravity": "not_loaded",
+            "claude-code": "not_loaded",
+            "codex": "not_loaded",
+            "copilot-cli": "not_loaded",
+            "gemini-cli": "not_loaded",
+        }
+    return {
+        "antigravity": "not_loaded" if desc_len > 1024 else "loads",
+        "claude-code": "not_loaded" if desc_len > 1024 else "loads",
+        "codex": "degraded" if desc_len > 1024 else "loads",
+        "copilot-cli": "not_loaded" if utf16_units > 1024 else "loads",
+        "gemini-cli": "not_loaded" if desc_len > 1024 else "loads",
+    }
+
+
 def validate_skill(skill_dir: Path, strict: bool = False) -> Dict[str, Any]:
     fails: List[str] = []
     warns: List[str] = []
+    hints: List[str] = []
     info: Dict[str, Any] = {"skill_dir": str(skill_dir.resolve())}
 
     skill_md = skill_dir / "SKILL.md"
     if not skill_md.is_file():
         fails.append("Missing required SKILL.md at skill root.")
-        return {"status": "FAIL", "info": info, "fails": fails, "warns": warns}
+        return {
+            "status": "FAIL",
+            "score_10": 0.0,
+            "static_grade": "F",
+            "grade": "F (E0 Static-Only — runtime unverified)",
+            "evidence_level": "E0",
+            "l1_pts": 0.0,
+            "info": info,
+            "fails": fails,
+            "warns": warns,
+            "hints": hints,
+            "harness_compatibility": _harness_profile(False, 0, 0),
+        }
 
-    raw = skill_md.read_text(encoding="utf-8", errors="replace")
+    raw = skill_md.read_text(encoding="utf-8-sig", errors="replace")
     lines = raw.splitlines()
     est_tokens = max(1, len(raw) // 4)
     info["skill_md_lines"] = len(lines)
@@ -191,8 +297,10 @@ def validate_skill(skill_dir: Path, strict: bool = False) -> Dict[str, Any]:
 
     name = str(fm.get("name", "")).strip()
     desc = str(fm.get("description", "")).strip()
+    utf16_units = len(desc.encode("utf-16-le")) // 2 if desc else 0
     info["name"] = name
     info["description_len"] = len(desc)
+    info["description_utf16_units"] = utf16_units
 
     if not name:
         fails.append("Frontmatter missing required field: 'name'.")
@@ -211,12 +319,17 @@ def validate_skill(skill_dir: Path, strict: bool = False) -> Dict[str, Any]:
     else:
         if len(desc) > 1024:
             fails.append(f"Description exceeds 1024 chars ({len(desc)}).")
+        if len(desc) <= 1024 < utf16_units:
+            warns.append(f"Description is {utf16_units} UTF-16 code units (> 1024 limit in Copilot/JS harnesses).")
         if len(desc) < 40:
             warns.append(f"Description is very short ({len(desc)} chars); include concrete trigger cues.")
         desc_lower = desc.lower()
-        if not any(kw in desc_lower for kw in ("use when", "use for", "use this", "when ", "triggered")):
+        has_trigger = any(kw in desc_lower for kw in TRIGGER_CUES)
+        if not has_trigger:
             warns.append("Description lacks explicit trigger condition (e.g., 'Use when...').")
-        if not any(kw in desc_lower for kw in ("do not use", "don't use", "not for", "avoid")):
+        elif len(desc) > 250 and not any(kw in desc[:250].lower() for kw in TRIGGER_CUES):
+            warns.append("Trigger condition appears after char 250; front-load 'Use when...' to survive skill-list truncation.")
+        if not any(kw in desc_lower for kw in NEGATIVE_BOUNDARY_CUES):
             warns.append("Description lacks negative boundary (e.g., 'Do not use for...').")
 
     if not body.strip():
@@ -234,6 +347,11 @@ def validate_skill(skill_dir: Path, strict: bool = False) -> Dict[str, Any]:
             fails.extend(rf)
             warns.extend(rw)
 
+    warns.extend(_check_orphan_files(skill_dir, raw))
+    body_warns, body_hints = _check_body_hygiene(body)
+    warns.extend(body_warns)
+    hints.extend(body_hints)
+
     fails.extend(check_python_scripts(skill_dir))
 
     sec_fails, sec_warns = scan_security(skill_dir)
@@ -245,25 +363,34 @@ def validate_skill(skill_dir: Path, strict: bool = False) -> Dict[str, Any]:
     l1_pts = max(0.0, 2.0 - 0.7 * len(fails) - 0.2 * len(warns))
     score_10 = round((l1_pts / 2.0) * 10.0, 1)
     if score_10 >= 9.0:
-        grade = "A"
+        static_grade = "A"
     elif score_10 >= 8.0:
-        grade = "B"
+        static_grade = "B"
     elif score_10 >= 7.0:
-        grade = "C"
+        static_grade = "C"
     elif score_10 >= 6.0:
-        grade = "D"
+        static_grade = "D"
     else:
-        grade = "F"
-    if has_secret and grade in {"A", "B", "C"}:
+        static_grade = "F"
+
+    if has_secret and static_grade in {"A", "B", "C"}:
         grade = "D (capped: security finding)"
+    else:
+        grade = f"{static_grade} (E0 Static-Only — runtime unverified)"
+
+    fm_valid = (not fm_errors) and bool(name) and bool(desc)
     return {
         "status": status,
         "score_10": score_10,
+        "static_grade": static_grade,
         "grade": grade,
+        "evidence_level": "E0",
         "l1_pts": round(l1_pts, 2),
         "info": info,
         "fails": fails,
         "warns": warns,
+        "hints": hints,
+        "harness_compatibility": _harness_profile(fm_valid, len(desc), utf16_units),
     }
 
 
@@ -273,30 +400,106 @@ def _format_markdown(result: Dict[str, Any]) -> str:
         f"# Skill Static Audit: `{info.get('name') or Path(info['skill_dir']).name}`",
         "",
         f"- **Score**: **{result['score_10']:.1f} / 10.0** (Grade: **{result['grade']}**, Layer 1: {result['l1_pts']:.2f}/2.00)",
+        f"- **Evidence Level**: `{result.get('evidence_level', 'E0')}` (static scan only; run Layer 3 for behavioral lift)",
         f"- **OVERALL**: **{result['status']}** ({len(result['fails'])} fail(s), {len(result['warns'])} warn(s))",
         f"- **Path**: `{info['skill_dir']}`",
     ]
     if "skill_md_lines" in info:
         lines.append(
-            f"- **SKILL.md**: {info['skill_md_lines']} lines | {info['skill_md_bytes']} bytes | ~{info['est_tokens']} est. tokens | description {info.get('description_len', 0)} chars"
+            f"- **SKILL.md**: {info['skill_md_lines']} lines | {info['skill_md_bytes']} bytes | ~{info['est_tokens']} est. tokens | description {info.get('description_len', 0)} chars ({info.get('description_utf16_units', 0)} UTF-16)"
         )
+    hc = result.get("harness_compatibility") or {}
+    if hc:
+        hc_str = " | ".join(f"{k}: {v}" for k, v in hc.items())
+        lines.append(f"- **Harnesses**: {hc_str}")
     lines.extend(["", "## Errors (`[FAIL]`)", ""])
     lines.extend([f"- [FAIL] {f}" for f in result["fails"]] or ["- None"])
     lines.extend(["", "## Warnings (`[WARN]`)", ""])
     lines.extend([f"- [WARN] {w}" for w in result["warns"]] or ["- None"])
+    if result.get("hints"):
+        lines.extend(["", "## Portability Hints (`[HINT]`)", ""])
+        lines.extend([f"- [HINT] {h}" for h in result["hints"]])
+    return "\n".join(lines) + "\n"
+
+
+def scan_all_skills(skills_root: Path, strict: bool = False) -> Dict[str, Any]:
+    """Scan all immediate subdirectories containing SKILL.md (including symlinks)."""
+    entries: List[Dict[str, Any]] = []
+    if not skills_root.is_dir():
+        return {"root": str(skills_root.resolve()), "count": 0, "all_pass": False, "skills": []}
+
+    for child in sorted(skills_root.iterdir(), key=lambda p: p.name.lower()):
+        if child.name.startswith(".") or not child.is_dir():
+            continue
+        if not (child / "SKILL.md").is_file():
+            continue
+        res = validate_skill(child, strict=strict)
+        entries.append(res)
+
+    entries.sort(
+        key=lambda r: (
+            r["score_10"],
+            -len(r["fails"]),
+            -len(r["warns"]),
+            (r["info"].get("name") or Path(r["info"]["skill_dir"]).name).lower(),
+        )
+    )
+    all_pass = bool(entries) and all(r["status"] == "PASS" for r in entries)
+    return {
+        "root": str(skills_root.resolve()),
+        "count": len(entries),
+        "all_pass": all_pass,
+        "skills": entries,
+    }
+
+
+def _format_scan_all_markdown(scan: Dict[str, Any]) -> str:
+    lines = [
+        f"# Skill Batch Static Audit (`{scan['root']}`)",
+        "",
+        f"- **Scanned**: {scan['count']} skill(s) | **Overall**: {'PASS' if scan['all_pass'] else 'FAIL'}",
+        "",
+        "| Skill | L1 Score | Static Grade | Status | Fails | Warns | Lines | Est. Tokens |",
+        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+    ]
+    for r in scan["skills"]:
+        info = r["info"]
+        sname = info.get("name") or Path(info["skill_dir"]).name
+        lines.append(
+            f"| `{sname}` | {r['score_10']:.1f}/10.0 | {r['static_grade']} | {r['status']} "
+            f"| {len(r['fails'])} | {len(r['warns'])} | {info.get('skill_md_lines', '-')} | {info.get('est_tokens', '-')} |"
+        )
     return "\n".join(lines) + "\n"
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Validate an Antigravity Agent Skill directory.")
-    parser.add_argument("skill_dir", help="Path to the skill directory containing SKILL.md")
+    parser = argparse.ArgumentParser(description="Validate an Agent Skill directory or batch-scan a skills root.")
+    parser.add_argument("skill_dir", help="Path to the skill directory (or skills root with --scan-all)")
+    parser.add_argument("--scan-all", action="store_true", help="Batch-scan all child skill directories under skill_dir")
     parser.add_argument("--json", action="store_true", help="Output JSON report to stdout")
     parser.add_argument("--out", default="", help="Optional path to save UTF-8 JSON report")
     parser.add_argument("--out-md", default="", help="Optional path to save UTF-8 Markdown audit report")
     parser.add_argument("--strict", action="store_true", help="Treat warnings as failures")
     args = parser.parse_args()
 
-    result = validate_skill(Path(args.skill_dir), strict=args.strict)
+    target = Path(args.skill_dir)
+    if args.scan_all:
+        scan = scan_all_skills(target, strict=args.strict)
+        if args.out:
+            out_path = Path(args.out).resolve()
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(json.dumps(scan, ensure_ascii=False, indent=2), encoding="utf-8")
+        if args.out_md:
+            md_path = Path(args.out_md).resolve()
+            md_path.parent.mkdir(parents=True, exist_ok=True)
+            md_path.write_text(_format_scan_all_markdown(scan), encoding="utf-8")
+        if args.json:
+            print(json.dumps(scan, ensure_ascii=False, indent=2))
+        else:
+            print(_format_scan_all_markdown(scan))
+        return 0 if scan["all_pass"] else 1
+
+    result = validate_skill(target, strict=args.strict)
     if args.out:
         out_path = Path(args.out).resolve()
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -315,11 +518,16 @@ def main() -> int:
         print(f"Path        : {info['skill_dir']}")
         if "skill_md_lines" in info:
             print(f"SKILL.md    : {info['skill_md_lines']} lines | {info['skill_md_bytes']} bytes | ~{info['est_tokens']} est. tokens")
-            print(f"Description : {info.get('description_len', 0)} chars")
+            print(f"Description : {info.get('description_len', 0)} chars ({info.get('description_utf16_units', 0)} UTF-16)")
+        hc = result.get("harness_compatibility") or {}
+        if hc:
+            print("Harnesses   : " + " | ".join(f"{k}={v}" for k, v in hc.items()))
         for f in result["fails"]:
             print(f"  [FAIL] {f}")
         for w in result["warns"]:
             print(f"  [WARN] {w}")
+        for h in result.get("hints", []):
+            print(f"  [HINT] {h}")
         if not result["fails"] and not result["warns"]:
             print("  All checks passed cleanly.")
         print(f"\nOVERALL: {result['status']}")

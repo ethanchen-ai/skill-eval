@@ -2,67 +2,63 @@
 
 **English** | [繁體中文](./README.zh-TW.md)
 
-An **Antigravity-first** Agent Skill & zero-dependency Python CLI to **measure whether installing an Agent Skill actually saves tokens, time, and task failures** across model tiers.
+Test whether your Agent Skill (`SKILL.md`) actually **reduces task failures, saves tokens, and runs faster** — by running local **Off vs. On** benchmarks on your own machine.
 
 ![skill-eval concept](./assets/concept_eval.jpg)
 
-## Why?
+## What It Does
 
-Every Agent Skill adds upfront context cost (`SKILL.md`). `skill-eval` runs isolated **Skill OFF vs. Skill ON** trials ($k \ge 3$) across lightweight and frontier models to answer one question with hard numbers: **is this skill worth the tokens?**
+Installing a skill adds context tokens to every prompt. `skill-eval` helps you verify whether a skill is worth installing in three steps:
 
-- **Pass Rate First**: Checks deterministic correctness ($\text{pass@}k$, $\text{pass}^k$) before comparing cost, so fast failures don't look "cheap".
-- **Token & Time ROI**: Breaks down Uncached Input, Cache Read, Output Tokens, Wall-clock Time, and Tool Calls (Median + Min–Max).
-- **4-Layer Pipeline**: Static lint (`validate_skill.py`), Trigger routing F1, Cross-model A/B trials, and a 0–10 score + Ratchet regression gate.
+1. **Quick Check (`validate_skill.py`)**
+   Audits `SKILL.md` in under a second before spending any tokens — checks format spec compatibility across AI tools (Antigravity, Claude Code, Codex, Copilot CLI, Gemini CLI), catches broken links, unused files, and risky shell commands. Use `--scan-all` to audit an entire skills folder at once.
+2. **Local Off vs. On Test (`prepare_eval.py`)**
+   Sets up isolated workspaces to run the same tasks **without the skill (Off)** vs. **with the skill (On)** across small and large models.
+3. **Auto Log Parsing & 0–10 Report (`summarize_eval.py`)**
+   Automatically reads local session logs from Antigravity, Claude Code, Codex CLI, or Gemini CLI, and scores the skill (`0–10`) on pass rate, token savings per successful run (`ETPS`), speed, and **Model Downgrade Savings** (whether a smaller model with the skill can replace a larger model).
 
-## Example Result ([`figure-provenance`](https://github.com/ethanchen-ai/figure-provenance), 24 Trials)
+## Real Example: [`figure-provenance`](https://github.com/ethanchen-ai/figure-provenance) (24 Local Runs)
 
-| Model | Task | Pass Rate (Off → On) | Total Tokens | Output Tokens | Wall Time |
-| :--- | :--- | :---: | :---: | :---: | :---: |
-| **Flash-Lite** | T1 Stamp | 0% → **100%** | 39,401 → **21,408 (-46%)** | 1,699 → **583 (-66%)** | 17.0s → **8.0s (-53%)** |
-| **Flash-Lite** | T4 Strip | 33% → **100%** | 18,241* → **22,357** | 699* → **482 (-31%)** | 8.0s* → **7.0s** |
-| **Pro** | T1 Stamp | 100% → **100%** | 85,802 → **44,957 (-48%)** | 24,060 → **7,067 (-71%)** | 157.0s → **50.0s (3.1×)** |
-| **Pro** | T4 Strip | 100% → **100%** | 87,745 → **68,058 (-22%)** | 29,271 → **10,640 (-64%)** | 157.0s → **70.0s (2.2×)** |
+> **Score**: **10.0 / 10.0** (Grade **A**) · **Payback**: `SKILL.md` costs `~1,011 tokens`, saving a median of **18,840 tokens/run** (**18.6x payback**)
 
-*\*In Flash-Lite T4 Off, 2/3 runs failed quickly via lossy JPEG re-save; the 1 passing Off run took **20.0s** and **37,526 tokens**.*
+### Off vs. On Summary
 
-## Platform Support
+| Model | Task | Pass Rate | Tokens / Success (ETPS) | Output Tokens | Time |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `flash_lite` | T1 | 0% → 100% | Unlocked (`0` → `20,569`) | -65.7% | -52.9% |
+| `flash_lite` | T4 | 33% → 100% | -70.9% (`73,952` → `21,497`) | -31.0% | -12.5% |
+| `pro` | T1 | 100% → 100% | -49.5% (`88,753` → `44,811`) | -70.6% | -68.2% |
+| `pro` | T4 | 100% → 100% | -23.7% (`90,150` → `68,747`) | -63.7% | -55.4% |
 
-Because each platform handles subagents and logs differently, `skill-eval` is **Antigravity-first**:
-- **Antigravity (Full Automation)**: Native subagent execution + automatic parsing of `transcript.jsonl` via `summarize_eval.py collect`.
-- **Other Platforms (Claude Code / Gemini CLI / Codex / Cursor)**: `validate_skill.py`, `prepare_eval.py`, `score-triggers`, and `report` are 100% portable — just feed your own `results.csv`.
+### Model Downgrade Savings (`Frontier Off -> Lightweight On`)
 
-## Installation & Quick Usage
+| Comparison | Pass Rate | Speedup | Tokens / Success (ETPS) | Output Tokens |
+| :--- | :---: | :---: | :---: | :---: |
+| `pro` Off → `flash_lite` On (T1) | 100% → 100% | **19.6x faster** | **-76.8%** | **-97.6%** |
+| `pro` Off → `flash_lite` On (T4) | 100% → 100% | **22.4x faster** | **-76.2%** | **-98.4%** |
 
-Requires **Python 3.8+** (standard library only).
+## Quick Start
+
+Requires **Python 3.8+**.
 
 ```bash
 git clone https://github.com/ethanchen-ai/skill-eval.git ~/.gemini/config/skills/skill-eval
 ```
 
 ```bash
-# 1. Static spec, links & security lint (0-10 score)
+# 1. Quick check on a skill (or --scan-all on a skills folder)
 python scripts/validate_skill.py /path/to/skill --out-md eval_out/audit.md
 
-# 2. Prepare isolated A/B runs (2 models x 2 tasks x Off/On x 3 reps)
-python scripts/prepare_eval.py init-runs --template eval_out/template --out-dir eval_out \
-  --models flash_lite,pro --tasks T1,T2 --conditions Off,On --reps 3
+# 2. Prepare isolated Off vs. On benchmark workspaces
+python scripts/prepare_eval.py init-runs --template eval_out/template --skill-dir /path/to/skill \
+  --out-dir eval_out --models flash_lite,pro --tasks T1,T2 --conditions Off,On --reps 3
 
-# 3. Collect Antigravity transcripts & generate 0-10 ROI report
-python scripts/summarize_eval.py collect --manifest eval_out/eval_manifest.json --out eval_out/results.csv
-python scripts/summarize_eval.py report --csv eval_out/results.csv --out eval_out/report.md
+# 3. Parse local logs & generate the 0-10 Token-ROI report
+python scripts/summarize_eval.py collect --manifest eval_out/eval_manifest.json --harness auto --out eval_out/results.csv
+python scripts/summarize_eval.py report --csv eval_out/results.csv --lint-json eval_out/layer1_lint.json --out eval_out/report.md
 ```
 
-Methodology details (`pass@k` vs. `pass^k`, 10-point formula, 9-dimension rubric): [references/eval-methodology.md](./references/eval-methodology.md).
-
-## Origin & References
-
-Built while benchmarking [`figure-provenance`](https://github.com/ethanchen-ai/figure-provenance) to verify whether skill context overhead pays for itself, combining ideas from:
-- **[Anthropic `skill-creator`](https://github.com/anthropics/skills/tree/main/skills/skill-creator)** — On-vs-Off behavioral A/B testing
-- **[`darwin-skill`](https://github.com/alchaincyf/darwin-skill)** — 9-dimension document rubric & Git ratchet iteration
-- **[Microsoft `SkillOpt`](https://github.com/microsoft/SkillOpt)** — Validation-gated optimization & regression control
-- **[Anthropic Skill Authoring Best Practices](https://platform.claude.com/docs/zh-TW/agents-and-tools/agent-skills/best-practices)** — Progressive disclosure, negative triggers & cross-model eval
-- **[Gemini CLI Agent Skills Best Practices](https://geminicli.com/docs/cli/skills-best-practices/)** — Degrees of freedom & isolated edge-case testing
-- **[Qiita: Agent Skills 評価ツール3種比較](https://qiita.com/Syoitu/items/78d45bee1160d059c972)** & **[Verb.tw: Validate and Publish](https://verb.tw/tech/agent-skills-starter/agent-skills-04-validate-and-publish/)** — Tool comparison & pre-publish security lint
+For scoring rules, blind pairwise judging, trigger testing, and regression gates, see [references/eval-methodology.md](./references/eval-methodology.md).
 
 ## License
 

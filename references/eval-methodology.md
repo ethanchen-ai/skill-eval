@@ -1,83 +1,241 @@
-# Skill Evaluation Methodology & Literature Reference
+# Skill Evaluation Methodology & Literature Reference (v2.0)
 
-This reference summarizes the evaluation standards compiled from:
-- Anthropic, *Demystifying evals for AI agents* & *Agent Skills Best Practices*
-- Anthropic `skill-creator` (`anthropics/skills`)
-- Gemini CLI *Agent Skill Best Practices*
-- Community frameworks: `skills-ref`, `skill-validator`, `darwin-skill`, and Microsoft `SkillOpt`
+> 📍 **Overview**
+>
+> **This guide** walks through the complete evaluation pipeline—from static linting and trigger testing to isolated A/B benchmarks and regression gates—and explains every core metric and formula in plain language.
 
 ---
 
-## 1. Cross-Model Selection Matrix
+## 1. The 4-Stage Evaluation Map: From Static Lint to Live Verification
 
-Skills act as contextual supplements; instructions that work on a frontier model often fail on lightweight models, while rigid over-instruction can slow down frontier models.
+**E0 Static Lint → E1 Trigger Testing → E2 Isolated A/B (or Blind Pairwise) Benchmark → E3 Production Verification**
 
-| Tier | Typical Role | Antigravity `invoke_subagent` Alias | Primary Diagnostic Question |
+A longer or better-formatted `SKILL.md` does not automatically make an AI agent perform better. NVIDIA's ACES study found that static document scores have near-zero correlation with actual runtime Skill Lift ($r \approx -0.02$).
+
+Just like a polished resume cannot prove someone can ship production code, `skill-eval` separates validation into four progressive stages called the **Evidence Ladder (`E0–E3`)**, where each stage provides stronger causal proof:
+
+| Stage | Command | What It Verifies |
+| :---: | :--- | :--- |
+| **E0** | `validate_skill.py` (zero tokens) | **Static Check**: Valid YAML frontmatter, no dead links or risky commands, and format spec compatibility across AI tools. |
+| **E1** | `score-triggers` | **Trigger Routing Test**: Tests whether the agent invokes the skill when appropriate—and avoids false triggers—among installed neighbor skills (`F1` score). |
+| **E2** | Isolated A/B or Blind Pairwise | **Live Task Benchmark**: Runs identical tasks **without the skill (Off)** vs. **with the skill (On)** across models to measure pass rate, speed, and token usage. |
+| **E3** | Live Production Run | **Real-World Sign-Off**: Manual verification of safety and external side effects in a real environment. |
+
+> [!NOTE]
+> **📖 Term | Evidence Ladder (`E0–E3`)**
+>
+> - **Definition**: Inspired by the Evidence Pyramid in medicine, systematized for LLM evaluation by [`polarisxb/evidence-ladder`](https://github.com/polarisxb/evidence-ladder) and adapted to Agent Skill evaluation (`E0–E3`) by [`darwin-skill` 3.0](https://github.com/alchaincyf/darwin-skill/blob/master/SKILL.md#L31-L42)—the higher you climb, the stronger the proof that a skill works in practice.
+> - **Simple Example**: Passing `E0` is like having a clean resume; passing `E2` is passing the live coding interview. If only `E0` or `E1` was run, the report explicitly labels the grade `E0/E1 Only: runtime unverified`.
+
+---
+
+## 2. Key Terms at a Glance (Everyday Analogies)
+
+| Term | Plain Meaning | Everyday Analogy |
+|---|---|---|
+| **Harness** | The AI host tool that loads and runs `SKILL.md` (Antigravity, Claude Code, Codex, Gemini CLI) | A video player (if the file format doesn't match its spec, it won't load) |
+| **i.i.d. Isolated Runs** | Every repeat trial runs in a fresh directory with a fresh subagent, with zero shared state | Taking each exam in a fresh room with a blank desk and no notes from earlier attempts |
+| **ETPS** | Total tokens spent (including failed retries) divided by successful completions | Spending \$60 across 6 claw-machine tries to win 1 prize—the real cost is \$60, not \$10 |
+| **Payback** | Median tokens saved per run divided by upfront `SKILL.md` context tokens | Buying a \$100 cookbook that saves \$1,800 in takeout (`18x` payback) |
+| **Size-based Ratchet** | A one-way regression gate that blocks edits making a skill longer without making it better | A one-way ratchet wrench—clicks forward freely, never slips backward |
+
+---
+
+## 3. Cross-Model Testing & Model Downgrade Savings
+
+In daily AI usage, token quotas are drained fastest by three things: **verbose thinking/output**, **retrying failed attempts**, and **using a frontier model for routine tasks**.
+
+In **Stage E2**, `skill-eval` tests the same skill across model tiers. In Antigravity's `invoke_subagent`, you can select the `Model` parameter as follows:
+
+| Model Tier | Role | `Model` (Subagent Option) | What You Are Testing |
 | :--- | :--- | :--- | :--- |
-| **Lightweight / Fast** | Economical execution | `flash_lite` | Are procedures, scripts, and guardrails explicit enough to prevent silent failures? (Largest **pass-rate** lift.) |
-| **Balanced Default** | Daily workhorse | `flash` | Is the skill concise, efficient, and token-positive for routine workloads? |
-| **Frontier / Reasoning** | Complex synthesis | `pro` | Does the skill avoid over-constraining reasoning while reducing **wall-clock time** and **output tokens**? |
-| **Specific UI Model** | Exact model comparison | `inherit` (after switching UI model) | Exact regression check across model families or thinking levels. |
+| **Lightweight / Fast** | Quota saver | `flash_lite` | Are the skill's steps and scripts clear enough for a small model to succeed reliably? |
+| **Balanced Default** | Daily workhorse | `flash` | Does enabling the skill save net tokens on routine tasks? |
+| **Frontier / Reasoning** | Complex synthesis | `pro` | Does the skill cut wall time and output bloat without over-constraining reasoning? |
+| **Pinned UI Model** | Exact comparison | `inherit` | Reuses the currently selected UI model for exact before/after regression checks. |
 
-### Degrees of Freedom Rule
-- **Low Freedom (Deterministic Scripts)**: Mandatory for fragile, high-precision operations (binary format editing, migrations, secret stripping).
-- **High Freedom (Concise Guidance)**: Appropriate for open-ended design, review, or synthesis tasks.
+The highest-leverage cross-model metric in E2 is **Model Downgrade Savings (`Frontier Off -> Lightweight On`)**:
 
----
-
-## 2. Number of Trials ($k$) & Reliability Metrics
-
-Single-trial runs ($k = 1$) cannot distinguish genuine skill value from LLM stochasticity or transient API latency.
-
-### Recommended Trial Counts
-| Evaluation Stage | Tasks | Trials per Cell ($k$) | Notes |
-| :--- | :--- | :--- | :--- |
-| **Trigger Routing (`description`)** | ≥ 10 queries (Pos + Neg) | $k = 3$ | Split **60% train / 40% held-out test**; max 5 optimization iterations; select winner strictly on test score. |
-| **Routine A/B Iteration** | 2–4 representative tasks | $k = 3$ | Good balance of speed and variance visibility; report Median (Min–Max). |
-| **Release / Production Gate** | 3–5 tasks + edge cases | $k = 5\text{--}10$ | Required to verify high-reliability $\text{pass}^k$ stability before wide rollout. |
-
-### $\text{pass@}k$ vs. $\text{pass}^k$
-Given $c$ passing trials out of $k$ independent runs (empirical rate $\hat{p} = c / k$):
-- **$\text{pass@}k$** (at least 1 success in $k$ trials): Measures capability ceiling (whether the agent *can* solve the task).
-- **$\text{pass}^k$** (all $k$ trials succeed, theoretical $\hat{p}^k$): Measures production reliability (whether the agent solves it *consistently* without flakiness).
+> [!TIP]
+> **🔧 Know-how | What Is Model Downgrade Savings (`Frontier Off -> Lightweight On`)?**
+>
+> - **Scenario**: Routine tasks currently require a slow, expensive frontier model (`pro`) to pass.
+> - **How It Works**: In **Stage E2**, whenever `flash_lite` (On) matches or beats the pass rate of `pro` (Off), `summarize_eval.py report` pairs them directly and reports **Speedup**, **ETPS Token Delta**, and **Output Token Savings**.
+> - **Why**: Like a senior engineer writing a crisp SOP for a junior teammate—with clear instructions and scripts, a lightweight model doesn't need heavy reasoning to get it right.
+> - **Without It**: You keep burning frontier quota on predictable tasks that a fast model + skill can finish 15–20x faster.
 
 ---
 
-## 3. A/B Interpretation Matrix (Baseline Off vs. Skill On)
+## 4. Core Evaluation Metrics: Reliability & Token-ROI
 
-| Baseline (Off) | With Skill (On) | Diagnosis |
-| :--- | :--- | :--- |
-| Low Pass | High Pass | **High Value (Sweet Spot)**: Skill directly prevents model failure modes. |
-| High Pass | High Pass + Lower Time/Tokens | **Efficiency Win**: Model can solve it blind, but skill eliminates trial-and-error / boilerplate coding. |
-| High Pass | High Pass + Higher Cost | **Over-Engineered / Redundant**: Trim `SKILL.md` or question whether the skill is needed. |
-| Low Pass | Low Pass | **Ambiguous Skill**: Instructions lack concrete scripts, schemas, or verification loops. |
+In **Stage E2**, all metrics are produced through the following pipeline:
+
+```text
+E2 Isolated Benchmark Pipeline (Off vs. On Across Models)
+├── 1. Prepare Isolated Workspaces (prepare_eval.py init-runs)
+│   ├── Group by: Model Tier (flash_lite / flash / pro / inherit) × Task × Condition (Off / On)
+│   └── Create isolated runs/rXX dirs & fresh subagents per trial (enforces i.i.d. independence)
+├── 2. Collect Local Session Logs (summarize_eval.py collect)
+│   ├── Record Pass / Fail per run (via verifier_cmd or manual check)
+│   └── Extract UncachedInput, Output Tokens, Wall Time, Tool Calls
+└── 3. Compute Core Metrics (summarize_eval.py report)
+    ├── Reliability Metrics
+    │   ├── ① pass@k vs. pass^k (peak capability vs. consistency -> pass^k feeds Layer 3a)
+    │   └── ② Hake's Normalized Gain g (fraction of the failure gap closed by the skill)
+    └── Token-ROI Metrics
+        ├── ③ Pass-Only Tokens (medians over Pass runs only; avoids fast-failure bias)
+        ├── ④ ETPS (Expected Tokens Per Success, including retry waste)
+        └── ⑤ Quota Stretch & Skill Context Payback
+```
+
+### ① `pass@k` vs. `pass^k`: Lucky Once, or Reliable Every Time?
+
+Used in **Stage E2** when repeating a task $k$ times (e.g., $k = 3$). To satisfy the i.i.d. independence assumption behind $\hat{p}^k$, `prepare_eval.py init-runs` isolates every trial in its own `runs/rXX` directory with a fresh subagent.
+
+In scoring, **`pass^k` feeds directly into Layer 3a**, while `pass@k` shows whether a lightweight model unlocked a task it previously could not solve.
+
+> [!NOTE]
+> **📖 Term | `pass@k` vs. `pass^k` ("pass power k")**
+>
+> - **Definition**: **`pass@k`** originated in code generation benchmarks—the chance that at least 1 of $k$ attempts passes (capability ceiling; empirically `100%` if $\ge 1$ passes). **`pass^k`** was introduced by [*$\tau$-bench*](https://arxiv.org/abs/2406.12045) for tool-using agents—the probability that **all $k$ consecutive attempts succeed** ($\hat{p}^k$, production consistency).
+> - **Simple Example**: At a `50%` single-run pass rate over 3 trials, theoretical `pass@3` is `87.5%`, while `pass^3` drops to `12.5%`. For unattended automation, trust `pass^k`, not `pass@k`.
+
+### ② Hake's Normalized Gain ($g$)
+
+$$
+g = \frac{\text{Pass}_{\text{On}} - \text{Pass}_{\text{Off}}}{1 - \text{Pass}_{\text{Off}}}
+$$
+
+Used in **Stage E2** to measure how much of the remaining failure gap the skill closed.
+
+> [!NOTE]
+> **📖 Term | Hake's Normalized Gain ($g$)**
+>
+> - **Definition**: Introduced by physics education researcher [Richard Hake (1998)](https://www.per-central.org/items/detail.cfm?ID=2662) to measure actual gain divided by maximum possible gain, avoiding ceiling-effect bias on high-baseline tasks.
+> - **Simple Example**: On a 100 cm dusty windowsill where 20 cm is already clean (80 cm dirty left), cleaning up to 60 cm (+40 cm) removes half the remaining dirt: $g = 40 / 80 = +50\%$. If `Off` is already `100%` and stays `100%`, the report shows `N/A`.
+
+### ③ Pass-Conditioned / Pass-Only Tokens
+
+Computes token medians strictly over `Pass` runs so `Off` vs. `On` cost comparisons measure the true cost of completing the task.
+
+> [!TIP]
+> **🔧 Know-how | Why Not Compare Raw Token Averages Across All Runs?**
+>
+> - **Scenario**: Without the skill (`Off`), the agent errors out early and spends only 5,000 tokens; with the skill (`On`), it completes all steps and passes using 20,000 tokens.
+> - **How It Works**: Compute **Pass-Only Medians** using only successful trials.
+> - **Why**: Turning in a blank exam uses almost no ink—fast failures always look artificially cheap.
+> - **Without It**: A skill that rescues a failing task from `0%` to `100%` would be unfairly penalized for "using more tokens."
+
+### ④ Expected Tokens Per Success (`ETPS`)
+
+$$
+\text{ETPS} = \frac{\sum_{i=1}^{k} \text{TotalTokens}_i}{\text{Passes}} \quad (\text{when } \text{Passes} > 0)
+$$
+
+Sums all `UncachedInput + Output` tokens across all $k$ trials (including failed runs) and divides by the number of passes.
+
+> [!NOTE]
+> **📖 Term | `ETPS` (Expected Tokens Per Success)**
+>
+> - **Definition**: The true token cost required to obtain one successful completion after accounting for failed retries.
+> - **Simple Example**: Running 3 trials at 20,000 tokens each with only 1 pass gives `ETPS = 60,000`; passing all 3 drops `ETPS` to `20,000` (`-66.7%`). If all $k$ trials fail ($\text{Passes} = 0$), the report prints `Inf (0 pass)`.
+
+### ⑤ Quota Stretch & Skill Context Payback
+
+- **Quota Stretch**: $\text{ETPS}_{\text{Off}} / \text{ETPS}_{\text{On}}$ (e.g., `2.0x` means the same token budget completes twice as many successful tasks). When `Off` fails completely (`0%`) and `On` succeeds, the report prints **`Unlocked (0->Pass)`**.
+- **Skill Context Payback**: Median per-run token savings divided by upfront `SKILL.md` load tokens (`est_tokens`).
+
+> [!NOTE]
+> **📖 Term | `Unlocked (0->Pass)` & `Payback`**
+>
+> - **Definition**: `Unlocked (0->Pass)` marks tasks that went from `0%` pass rate (`Off`) to passing (`On`); `Payback` measures how many times over a skill repays its own prompt-token load cost per run.
+> - **Simple Example**: If `SKILL.md` adds `1,000` tokens upfront and saves a median of `18,000` tokens per run, payback is **`18.0x`**. A bloated 5,000-token skill that only saves 500 tokens has `< 1.0x` payback (net negative).
 
 ---
 
-## 4. Evidence-Based 10-Point Skill Scoring Formula
+## 5. Evidence-Based 10-Point Scoring & Anti-Bloat Rules
 
-`summarize_eval.py report` leads with a deterministic **0.0–10.0 Overall Score** and Grade (`A`–`F`). When only a subset of layers is evaluated, earned points are normalized to `10.0` and untested layers are marked `N/A`.
+`summarize_eval.py` computes the `0–10` score deterministically from measured results (normalizing to 10 points with an explicit evidence label if only a subset of layers was run):
 
-| Dimension | Max Points | Deterministic Formula |
-| :--- | :---: | :--- |
-| **Layer 1: Static & Security** | **2.0** | `max(0.0, 2.0 - 0.7 * fails - 0.2 * warns)`. Any hardcoded secret caps Grade at `D`. |
-| **Layer 2: Trigger Routing** | **2.0** | `F1 * 2.0` (from held-out test split when available). |
-| **Layer 3a: Cross-Model Reliability (On)** | **3.5** | `avg(On Pass Rate) * 2.0 + avg(On pass^k) * 1.5`. |
-| **Layer 3b: On-vs-Off Impact Gain** | **2.5** | Average across `(Tier, Task)` A/B cells (`0` if `On` Pass Rate regresses; otherwise max of reliability-lift credit and mean time/total-token/output-token reduction credit). |
+| Dimension | Stage | Max Points | Formula |
+| :--- | :---: | :---: | :--- |
+| **Layer 1: Static & Security** | **E0** | **2.0** | $\max(0.0,\ 2.0 - 0.7 \times \text{fails} - 0.2 \times \text{warns})$. Any hardcoded secret caps Grade at `D`. |
+| **Layer 2: Trigger Routing** | **E1** | **2.0** | `F1 * 2.0` from held-out trigger tests with neighbor distractors. |
+| **Layer 3a: Cross-Model Reliability (On)** | **E2** | **3.5** | `avg(On Pass Rate) * 2.0 + avg(On pass^k) * 1.5`. |
+| **Layer 3b: On-vs-Off Impact Gain** | **E2** | **2.5** | Average cell score $r \in [0, 1]$ across all `(Tier, Task)` A/B pairs multiplied by `2.5` (details below). |
 
-- **Grade Thresholds**: `A` (9.0–10.0), `B` (8.0–8.9), `C` (7.0–7.9), `D` (6.0–6.9), `F` (< 6.0).
+<details>
+<summary>Expand Layer 3b (2.5 pts) exact formula & grade thresholds</summary>
+
+For each `(Tier, Task)` pair with both `Off` and `On` trials, compute $r \in [0, 1]$:
+
+1. **Pass Rate Regression**: If $\text{Pass}_{\text{On}} < \text{Pass}_{\text{Off}}$, then $r = 0$.
+2. **Reliability Lift (`rel_ratio`)**: $\text{rel\_lift} = \max(0,\ \text{Pass}_{\text{On}} - \text{Pass}_{\text{Off}})$; if $\text{rel\_lift} > 0$, $\text{rel\_ratio} = \min(1.0,\ 0.5 + \text{rel\_lift})$, else $0$.
+3. **Efficiency Gain (`eff_ratio`)**:
+   - Uses **Pass-Only Medians** when both `Off` and `On` have passing trials; otherwise falls back to all-run medians.
+   - Computes clamped savings for **Wall Time**, **Total Tokens (Uncached + Output)**, and **Output Tokens**:
+     $$\text{gain}(\text{old}, \text{new}) = \text{clamp}\left(\frac{\text{old} - \text{new}}{\text{old}},\ -0.5,\ 1.0\right)$$
+   - Averages the three into $\text{eff\_avg}$:
+     - If $\text{rel\_lift} \le 0$ and $\text{eff\_avg} \le 0$: $\text{eff\_ratio} = 0$.
+     - If $\text{eff\_avg} \le 0$ (with positive reliability lift): $\text{eff\_ratio} = \max(0,\ 0.4 + \text{eff\_avg})$.
+     - If $0 < \text{eff\_avg} < 0.40$: $\text{eff\_ratio} = 0.4 + \frac{\text{eff\_avg}}{0.40} \times 0.6$.
+     - If $\text{eff\_avg} \ge 0.40$: $\text{eff\_ratio} = 1.0$.
+4. **Combine**: If $\text{rel\_lift} > 0$, $r = \max(\text{rel\_ratio}, \text{eff\_ratio})$; else $r = \text{eff\_ratio}$. Multiply the mean $r$ across all pairs by `2.5`.
+
+**Grade Thresholds**: `A` (9.0–10.0), `B` (8.0–8.9), `C` (7.0–7.9), `D` (6.0–6.9), `F` (< 6.0).
+
+</details>
+
+To prevent static-lint inflation, `skill-eval` enforces a **Zero-Lift Cap**:
+
+> [!TIP]
+> **🔧 Know-how | What Is the Zero-Lift Cap?**
+>
+> - **Scenario**: A `SKILL.md` scores perfectly on linting (`E0`) and triggers (`E1`), but **Stage E2** A/B trials show zero pass-rate lift and zero efficiency gain (`Layer 3b == 0.0`).
+> - **How It Works**: Overall Grade is hard-capped at **`C`**, regardless of high static scores.
+> - **Why**: A well-formatted manual that doesn't actually help in practice should never receive an `A` or `B`.
+> - **Without It**: Bloated, zero-impact skills would look "high quality" while silently wasting context tokens on every prompt.
 
 ---
 
-## 5. 9-Dimension Document Quality Rubric (Audit Checklist)
+## 6. Blind Pairwise Judging & Size-based Ratchet
 
-Before running expensive A/B benchmarks, audit `SKILL.md` against these dimensions:
-1. **Trigger Clarity**: Does `description` state exact *when to use* and *do not use* boundaries?
-2. **Conciseness / Progressive Disclosure**: Is `SKILL.md` under 500 lines (ideally < 150) with heavy docs offloaded to `references/` (max 1 hop deep)?
-3. **Actionability**: Are steps concrete, ordered commands rather than vague advice?
-4. **Degree-of-Freedom Alignment**: Are fragile operations encapsulated in tested scripts under `scripts/`?
-5. **Verification Loop**: Does the workflow instruct the agent how to verify its own output?
-6. **Failure & Edge-Case Branching**: Does it address missing dependencies, empty inputs, or unsupported formats?
-7. **Security & Secret Hygiene**: Are untrusted inputs, destructive actions, and secrets explicitly guarded?
-8. **Cross-Platform / Path Clarity**: Are paths relative or clearly parameterized without hardcoded personal directories?
-9. **Regression Gate (Ratchet)**: After any edit, re-run Layer 1–3; reject edits that degrade Pass Rate, Trigger F1, or regress token cost beyond tolerance.
+For open-ended or subjective skills (writing, design, analysis) without a programmatic verifier, **Stage E2** uses blind pairwise judging paired with a **Size-based Ratchet**:
+
+1. **Blind Pair Packaging (`prepare_eval.py blind-pair`)**: Strips `transcript.*` and `timing.json`, redacts workspace paths, and randomizes `A/B` order per judge and per case. Only Judge 1 receives `--skill-dir` to verify that cited scripts or flags actually exist.
+2. **3-Judge Tally (`summarize_eval.py tally`)**:
+   - **Fact-Claim Override**: With `--strict-facts`, any verifiable `fact_claim` dispute pauses the decision to `HOLD_FOR_FACT_CHECK` for human verification instead of letting majority votes override facts.
+   - **Tie-Goes-To-Shorter**: On a tie, the candidate is kept **only** if `SKILL.md` byte size strictly decreased (`new_bytes < old_bytes`); otherwise `REVERT`.
+
+> [!TIP]
+> **🔧 Know-how | What Is a Size-based Ratchet (`report --baseline`)?**
+>
+> - **Scenario**: After several rounds of edits, you want to ensure your `SKILL.md` isn't growing longer without delivering measurable improvement.
+> - **How It Works**: Like a one-way ratchet wrench in software CI/CD, comparing against `--baseline` fails the gate (`FAIL`) if Pass Rate drops, Total Tokens increase beyond `--max-token-regression` (default `20%`), `SKILL.md` grows beyond `--max-skill-growth` (default `10%`) without pass-rate lift, or `SKILL.md` grows without either pass-rate lift or at least `5%` token savings.
+> - **Why**: Locks in your best baseline so every iteration must be more accurate, more token-efficient, or more concise.
+> - **Without It**: Repeated ad-hoc patches steadily bloat `SKILL.md`, diluting key instructions and burning more context tokens on every run.
+
+---
+
+## Key Takeaways
+
+1. **Static Lint ≠ Runtime Value (`E0 ≠ E2`)**: `E0` verifies spec and safety; real reliability and token savings require **Stage E2** isolated trials.
+2. **Check `pass^k` for Consistency, `ETPS` & `Pass-Only` for Tokens**: Avoid being fooled by lucky one-off passes or cheap early failures.
+3. **Model Downgrade Savings**: Pairing a lightweight model with a crisp skill is the strongest lever for preserving frontier model quota.
+4. **Guard Against Bloat**: `Zero-Lift Cap` and `Size-based Ratchet` automatically block edits that add length without measurable gain.
+
+---
+
+## Further Reading (References & Repos, Verified as of `2026-12-06`)
+
+- Microsoft Research: [*SkillOpt: Executive Strategy for Self-Evolving Agent Skills*](https://arxiv.org/abs/2605.23904) (paper `2026-05-25`; [GitHub](https://github.com/microsoft/SkillOpt) `2026-12-02`)
+- Microsoft Research: [*SkillLens*](https://arxiv.org/abs/2605.23899) (paper `2026-05-22`; [GitHub](https://github.com/microsoft/SkillLens) `2026-12-02`)
+- NVIDIA: [*ACES: Evaluating Skills, Not Just Agents*](https://arxiv.org/abs/2608.20614) (paper `2026-08-20`; [SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator) `2026-12-06`)
+- [*SkillsBench: Benchmarking How Well Agent Skills Work Across Diverse Tasks*](https://arxiv.org/abs/2602.12670) (paper v4 `2026-06-14`; [GitHub](https://github.com/benchflow-ai/skillsbench) `2026-12-05`)
+- JetBrains Research: [*Skill Issue: Lessons from Optimizing Repository SKILLs*](https://arxiv.org/abs/2609.12742) (paper `2026-09-11`)
+- Zhang et al.: [*Evidence from 138K SKILL.md Files*](https://arxiv.org/abs/2608.08453) (paper `2026-08-09`)
+- Peng et al.: [*SSO: Self-Supervised Skill Optimization*](https://arxiv.org/abs/2607.28777) (paper `2026-07-30`)
+- Anthropic [`skill-creator`](https://github.com/anthropics/skills/tree/main/skills/skill-creator) (GitHub `2026-12-04`), [`darwin-skill` 3.0](https://github.com/alchaincyf/darwin-skill) (GitHub `2026-12-05`), and Gemini CLI *Agent Skill Best Practices*
+- [`polarisxb/evidence-ladder`](https://github.com/polarisxb/evidence-ladder) (GitHub `2026-11-26`, multi-source evidence stratification)
+- Yao et al.: [*$\tau$-bench: A Benchmark for Tool-Agent-User Interaction in Real-World Domains*](https://arxiv.org/abs/2406.12045) (paper `2024-06-17`, origin of `pass^k`)
+- Richard R. Hake: [*Interactive-engagement versus traditional methods*](https://www.per-central.org/items/detail.cfm?ID=2662) (1998, origin of Hake's normalized gain)

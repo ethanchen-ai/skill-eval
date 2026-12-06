@@ -17,7 +17,9 @@ Installing a skill adds context tokens to every prompt. `skill-eval` helps you v
 3. **Auto Log Parsing & 0–10 Report (`summarize_eval.py`)**
    Automatically reads local session logs from Antigravity, Claude Code, Codex CLI, or Gemini CLI, and scores the skill (`0–10`) on pass rate, token savings per successful run (`ETPS`), speed, and **Model Downgrade Savings** (whether a smaller model with the skill can replace a larger model).
 
-## Real Example: [`figure-provenance`](https://github.com/ethanchen-ai/figure-provenance) (24 Local Runs)
+## Real Example: [`figure-provenance`](https://github.com/ethanchen-ai/figure-provenance) on Gemini (24 Local Runs)
+
+Tested locally on **Gemini** (`flash_lite` & `pro` via Antigravity):
 
 > **Score**: **10.0 / 10.0** (Grade **A**) · **Payback**: `SKILL.md` costs `~1,011 tokens`, saving a median of **18,840 tokens/run** (**18.6x payback**)
 

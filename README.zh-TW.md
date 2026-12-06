@@ -17,7 +17,9 @@
 3. **自動讀紀錄與 0–10 評分（`summarize_eval.py`）**
    自動讀取 Antigravity、Claude Code、Codex CLI、Gemini CLI 的本機執行紀錄，算出通過率、每次成功消耗的 Token（`ETPS`）、速度變化，以及「輕量模型替代效果（小模型＋Skill 取代大模型）」。
 
-## 實測案例：[`figure-provenance`](https://github.com/ethanchen-ai/figure-provenance)（本機 24 次測試）
+## 實測案例：[`figure-provenance`](https://github.com/ethanchen-ai/figure-provenance)（Gemini 本機 24 次測試）
+
+以下為透過 Antigravity 在 **Gemini**（`flash_lite` 與 `pro`）上實際執行的結果：
 
 > **總分**：**10.0 / 10.0**（**A** 級）· **回本倍數**：`SKILL.md` 佔 `~1,011 tokens`，每次執行中位數淨省 **18,840 tokens**（**18.6 倍回本**）
 

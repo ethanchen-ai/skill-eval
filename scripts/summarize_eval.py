@@ -587,23 +587,44 @@ def cmd_collect(args: argparse.Namespace) -> int:
     rows: List[Dict[str, Any]] = []
     ad_hoc_by_task: Dict[str, List[str]] = defaultdict(list)
     semantic_failures: List[Dict[str, str]] = []
+    verifier_err_shown = 0
 
     for item in manifest.get("runs", []):
         passed = item.get("PassFail", "")
         fail_reason = item.get("FailureReason", "")
 
-        if verifier_tpl and not passed:
+        if verifier_tpl and (getattr(args, "reverify", False) or not passed):
+            work_dir_native = str(item["WorkDir"])
+            work_dir_posix = work_dir_native.replace("\\", "/")
             cmd_str = verifier_tpl.format(
-                task=item["Task"].lower(),
+                task=item["Task"],
                 TASK=item["Task"],
-                work_dir=item["WorkDir"],
+                task_lower=item["Task"].lower(),
+                work_dir=work_dir_posix,
+                work_dir_native=work_dir_native,
                 run_id=item["RunID"],
             )
             proc = subprocess.run(cmd_str, shell=True, capture_output=True, text=True)
             passed = "Pass" if proc.returncode == 0 else "Fail"
             if proc.returncode != 0:
-                fail_lines = [l.strip() for l in (proc.stdout + "\n" + proc.stderr).splitlines() if "FAIL" in l.upper()]
-                fail_reason = "; ".join(fail_lines[:3]) or f"exit={proc.returncode}"
+                combined = proc.stdout + "\n" + proc.stderr
+                fail_lines = [l.strip() for l in combined.splitlines() if "FAIL" in l.upper()]
+                if fail_lines:
+                    fail_reason = "; ".join(fail_lines[:3])
+                else:
+                    err_lines = [l.strip() for l in proc.stderr.splitlines() if l.strip()]
+                    if not err_lines:
+                        err_lines = [l.strip() for l in proc.stdout.splitlines() if l.strip()]
+                    err_tail = " | ".join(err_lines[-2:])
+                    fail_reason = f"{err_tail} (exit={proc.returncode})" if err_tail else f"exit={proc.returncode}"
+                if proc.returncode != 1 and verifier_err_shown < 3:
+                    verifier_err_shown += 1
+                    print(
+                        f"[WARN] Verifier error on {item['RunID']} (exit={proc.returncode}): {fail_reason}",
+                        file=sys.stderr,
+                    )
+            else:
+                fail_reason = ""
 
         metrics = parse_transcript(
             conv_id=item.get("ConvID", ""),
@@ -711,6 +732,7 @@ def _summarize_csv(csv_path: Path) -> Dict[Tuple[str, str, str], Dict[str, Any]]
             "out_med": statistics.median(out),
             "out_str": _med_range(out, "{:,.0f}"),
             "dur_med": statistics.median(dur),
+            "dur_max": max(dur) if dur else 0.0,
             "dur_str": _med_range(dur, "{:.1f}s"),
             "tools_med": statistics.median(tools),
             "tools_str": _med_range(tools, "{:.0f}"),
@@ -1141,17 +1163,25 @@ def _handle_badge_outputs(
         badge_path.write_text(json.dumps(badge_obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(f"Wrote badge JSON: {badge_path}")
         if repo:
-            rel_badge = badge_path.name
-            rel_report = Path(args.out).name if args.out else ""
+            git_root = publish_badge._find_git_root(badge_path.parent)
+            base_dir = git_root or Path.cwd().resolve()
             try:
-                rel_badge = str(badge_path.relative_to(Path.cwd().resolve())).replace("\\", "/")
+                rel_badge = str(badge_path.relative_to(base_dir)).replace("\\", "/")
             except ValueError:
-                pass
+                rel_badge = badge_path.name
+            rel_report = ""
             if args.out:
+                rpt_path = Path(args.out).resolve()
                 try:
-                    rel_report = str(Path(args.out).resolve().relative_to(Path.cwd().resolve())).replace("\\", "/")
+                    rel_report = str(rpt_path.relative_to(base_dir)).replace("\\", "/")
                 except ValueError:
-                    pass
+                    if git_root:
+                        print(
+                            f"[WARN] Report path ({rpt_path}) is outside git repo ({git_root}); omitting report link from badge Markdown.",
+                            file=sys.stderr,
+                        )
+                    else:
+                        rel_report = rpt_path.name
             md_flat, md_hero = publish_badge.format_static_badge_markdown(
                 repo=repo,
                 badge_rel_path=rel_badge,
@@ -1337,6 +1367,12 @@ def cmd_report(args: argparse.Namespace) -> int:
 
             if min(off["k"], on["k"]) < 5 and (0.0 < off["pass_rate"] < 1.0 or 0.0 < on["pass_rate"] < 1.0):
                 diag_notes.append(f"- [WARN] `{tier}/{task}` has small sample size (k={min(off['k'], on['k'])}) with partial pass rate; increase to k=5-10 for statistical power.")
+
+            for cond_label, arm in (("Off", off), ("On", on)):
+                if arm["k"] >= 3 and arm["dur_med"] > 0 and arm.get("dur_max", 0.0) >= 60.0 and arm["dur_max"] > 3.0 * arm["dur_med"]:
+                    diag_notes.append(
+                        f"- [WARN] Latency outlier in `{tier}/{task}` ({cond_label}): max={arm['dur_max']:.1f}s vs median={arm['dur_med']:.1f}s (>3x median; check for stalled run/timeout)."
+                    )
 
             lines.append(
                 f"| {tier} | {task} | {off['pass_rate']*100:.0f}% -> {on['pass_rate']*100:.0f}% "
@@ -1542,7 +1578,8 @@ def main() -> int:
     p_col.add_argument("--brain-dir", default="", help="Override Antigravity brain directory")
     p_col.add_argument("--harness", default="auto", choices=["auto", "antigravity", "claude-code", "codex", "gemini-cli"], help="Transcript log format (default: auto)")
     p_col.add_argument("--logs-dir", default="", help="Optional root directory containing CLI session logs")
-    p_col.add_argument("--verifier-cmd", default="", help="Verifier command template using {task} and {work_dir}")
+    p_col.add_argument("--verifier-cmd", default="", help="Verifier command template using {task} (original case), {task_lower}, {work_dir} (POSIX slashes), {work_dir_native}, and {run_id}")
+    p_col.add_argument("--reverify", action="store_true", help="Re-run verifier even when PassFail is already set in manifest")
     p_col.add_argument("--out-diagnostics", default="", help="Optional path to write semantic optimizer_feedback.json")
     p_col.set_defaults(func=cmd_collect)
 

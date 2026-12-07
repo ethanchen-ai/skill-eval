@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import argparse
 import csv
 import hashlib
 import io
 import json
+import os
 import re
 import statistics
 import urllib.error
@@ -119,8 +121,8 @@ def build_eval_payload(
     distinct_tiers = {t for (t, _) in paired_keys}
     multi_tier = len(distinct_tiers) > 1
 
-    all_off_totals: List[float] = []
-    all_on_totals: List[float] = []
+    cell_off_meds: List[int] = []
+    cell_on_meds: List[int] = []
     off_passes_total = 0
     off_runs_total = 0
     on_passes_total = 0
@@ -136,11 +138,11 @@ def build_eval_payload(
 
         off_toks = [float(r["TotalUncachedPlusOutput"]) for r in off_rows]
         on_toks = [float(r["TotalUncachedPlusOutput"]) for r in on_rows]
-        off_pass = sum(1 for r in off_rows if (r.get("PassFail") or "").strip().lower() == "pass")
-        on_pass = sum(1 for r in on_rows if (r.get("PassFail") or "").strip().lower() == "pass")
+        off_pass_rows = [r for r in off_rows if (r.get("PassFail") or "").strip().lower() == "pass"]
+        on_pass_rows = [r for r in on_rows if (r.get("PassFail") or "").strip().lower() == "pass"]
+        off_pass = len(off_pass_rows)
+        on_pass = len(on_pass_rows)
 
-        all_off_totals.extend(off_toks)
-        all_on_totals.extend(on_toks)
         off_passes_total += off_pass
         off_runs_total += len(off_rows)
         on_passes_total += on_pass
@@ -156,8 +158,17 @@ def build_eval_payload(
             if m and m not in model_names:
                 model_names.append(m)
 
-        off_med = int(round(statistics.median(off_toks)))
-        on_med = int(round(statistics.median(on_toks)))
+        if off_pass_rows and on_pass_rows:
+            off_med = int(round(statistics.median(float(r["TotalUncachedPlusOutput"]) for r in off_pass_rows)))
+            on_med = int(round(statistics.median(float(r["TotalUncachedPlusOutput"]) for r in on_pass_rows)))
+            note_suffix = f"pass-only median of {off_pass}/{len(off_rows)} vs {on_pass}/{len(on_rows)} runs"
+        else:
+            off_med = int(round(statistics.median(off_toks)))
+            on_med = int(round(statistics.median(on_toks)))
+            note_suffix = f"median of {len(on_rows)} runs"
+
+        cell_off_meds.append(off_med)
+        cell_on_meds.append(on_med)
         cell_savings = round((off_med - on_med) / off_med * 100.0, 1) if off_med > 0 else 0.0
         task_label = f"{tier}/{task}" if multi_tier else task
 
@@ -169,11 +180,11 @@ def build_eval_payload(
             "savings_pct": cell_savings,
             "baseline_passed": off_pass == len(off_rows),
             "skill_passed": on_pass == len(on_rows),
-            "notes": f"Off {off_pass}/{len(off_rows)} -> On {on_pass}/{len(on_rows)} (median of {len(on_rows)} runs)",
+            "notes": f"Off {off_pass}/{len(off_rows)} -> On {on_pass}/{len(on_rows)} ({note_suffix})",
         })
 
-    baseline_tokens = int(round(statistics.median(all_off_totals)))
-    skill_tokens = int(round(statistics.median(all_on_totals)))
+    baseline_tokens = int(round(statistics.mean(cell_off_meds)))
+    skill_tokens = int(round(statistics.mean(cell_on_meds)))
     savings_pct = (
         round((baseline_tokens - skill_tokens) / baseline_tokens * 100.0, 1)
         if baseline_tokens > 0
@@ -313,3 +324,118 @@ def format_publish_output(result: Dict[str, Any]) -> str:
         str(result.get("markdown_hero", "")),
     ]
     return "\n".join(lines)
+
+
+def _find_git_root(start: Path) -> Optional[Path]:
+    """Walk upward from start to locate the enclosing Git repository root, if any."""
+    cur = start.resolve()
+    for cand in [cur] + list(cur.parents):
+        if (cand / ".git").exists():
+            return cand
+    return None
+
+
+def main() -> int:
+    """Standalone CLI for generating static badge JSON or publishing to a badge Worker."""
+    import sys
+
+    parser = argparse.ArgumentParser(description="Generate static Shields.io badge JSON or publish to a skill-eval Worker.")
+    parser.add_argument("--csv", required=True, help="Path to results.csv")
+    parser.add_argument("--repo", default="", help="GitHub owner/repo slug (required for --publish)")
+    parser.add_argument("--skill-md", default="", help="Path to SKILL.md or skill directory")
+    parser.add_argument("--skill-name", default="", help="Optional skill name override")
+    parser.add_argument("--badge-tier", default="", help="Optional Tier filter (e.g. flash_lite, pro)")
+    parser.add_argument("--badge-style", default="", choices=["", *ALLOWED_STYLES], help="Optional Shields.io style")
+    parser.add_argument("--badge-branch", default="main", help="Git branch for static GitHub Raw URL hint (default: main)")
+    parser.add_argument("--badge-json", default="", help="Output path for static Shields.io Endpoint JSON")
+    parser.add_argument("--report-path", default="", help="Optional report Markdown path for badge link")
+    parser.add_argument("--publish", action="store_true", help="Publish immutable report to Worker")
+    parser.add_argument("--publish-url", default="", help="Optional Worker base URL override")
+    args = parser.parse_args()
+
+    if not args.badge_json and not args.publish:
+        print("[ERROR] Specify --badge-json and/or --publish.", file=sys.stderr)
+        return 1
+
+    csv_path = Path(args.csv).resolve()
+    if not csv_path.is_file():
+        print(f"[ERROR] CSV not found: {csv_path}", file=sys.stderr)
+        return 1
+
+    skill_md_path: Optional[Path] = None
+    skill_sha256 = ""
+    if args.skill_md.strip():
+        skill_md_path = resolve_skill_md(args.skill_md)
+        if not skill_md_path.is_file():
+            print(f"[ERROR] SKILL.md not found: {skill_md_path}", file=sys.stderr)
+            return 1
+        skill_sha256 = compute_file_sha256(skill_md_path)
+    elif args.publish:
+        print("[ERROR] --skill-md is required for --publish to compute SHA-256.", file=sys.stderr)
+        return 1
+
+    repo = args.repo.strip()
+    if args.publish and not repo:
+        print("[ERROR] --repo (owner/name) is required for --publish.", file=sys.stderr)
+        return 1
+
+    skill_name = args.skill_name.strip() or extract_skill_name(skill_md_path)
+    payload = build_eval_payload(
+        csv_path=csv_path,
+        repo=repo or "local/skill-eval",
+        skill_name=skill_name,
+        skill_sha256=skill_sha256,
+        tier_filter=args.badge_tier,
+    )
+
+    if args.badge_json:
+        badge_obj = build_static_badge_json(payload, style=args.badge_style)
+        badge_path = Path(args.badge_json).resolve()
+        badge_path.parent.mkdir(parents=True, exist_ok=True)
+        badge_path.write_text(json.dumps(badge_obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(f"Wrote badge JSON: {badge_path}")
+        if repo:
+            git_root = _find_git_root(badge_path.parent)
+            base_dir = git_root or Path.cwd().resolve()
+            try:
+                rel_badge = str(badge_path.relative_to(base_dir)).replace("\\", "/")
+            except ValueError:
+                rel_badge = badge_path.name
+            rel_report = ""
+            if args.report_path:
+                rpt_path = Path(args.report_path).resolve()
+                try:
+                    rel_report = str(rpt_path.relative_to(base_dir)).replace("\\", "/")
+                except ValueError:
+                    print(
+                        f"[WARN] --report-path ({rpt_path}) is outside git/base dir ({base_dir}); omitting report link from badge Markdown.",
+                        file=sys.stderr,
+                    )
+            md_flat, md_hero = format_static_badge_markdown(
+                repo=repo,
+                badge_rel_path=rel_badge,
+                branch=args.badge_branch,
+                report_rel_path=rel_report,
+            )
+            print("\nREADME.md Static Badge Markdown (Standard):")
+            print(md_flat)
+            print("\nREADME.md Static Badge Markdown (Hero):")
+            print(md_hero)
+
+    if args.publish:
+        worker_url = (args.publish_url or os.environ.get("SKILL_EVAL_PUBLISH_URL", "")).strip()
+        secret = os.environ.get("SKILL_EVAL_PUBLISH_SECRET", "").strip()
+        if not worker_url or not secret:
+            print(
+                "[ERROR] --publish requires SKILL_EVAL_PUBLISH_URL (or --publish-url) and SKILL_EVAL_PUBLISH_SECRET.",
+                file=sys.stderr,
+            )
+            return 1
+        result = publish_eval_report(worker_url, secret, payload)
+        print("\n" + format_publish_output(result))
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

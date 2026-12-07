@@ -125,6 +125,7 @@ def _build_executor_prompt(
         f"Restrict all reads and writes to `{work_dir}`"
         + (f" and `{skill_path}`." if cond.lower() == "on" and skill_path else ".")
         + " Do NOT list or read parent `runs/` directories, sibling run directories, or verifier scripts."
+        + f" Every shell command starts in the workspace root; ALWAYS cd into `{work_dir}` first or pass explicit absolute paths inside `{work_dir}` (never write outputs to the parent workspace)."
     )
     body_task = task_prompt or f"<TASK_PROMPT for {task_id}>"
     if cond.lower() == "on":
@@ -190,20 +191,42 @@ def cmd_init_runs(args: argparse.Namespace) -> int:
     conditions = [c.strip() for c in args.conditions.split(",") if c.strip()]
     ignore_patterns = [p.strip() for p in args.ignore.split(",") if p.strip()]
 
+    def _resolve_task_template(task_id: str) -> Tuple[Path, bool]:
+        exact = template_dir / task_id
+        if exact.is_dir():
+            return exact, True
+        low = task_id.lower()
+        for child in template_dir.iterdir():
+            if child.is_dir() and child.name.lower() == low:
+                return child, True
+        return template_dir, False
+
+    shared_dir = template_dir / "_shared"
+    shared_template_tasks: List[str] = []
     entries: List[Dict[str, Any]] = []
     idx = 0
     for model in models:
         for task in tasks:
+            task_tpl, is_isolated_tpl = _resolve_task_template(task)
+            if not is_isolated_tpl and task not in shared_template_tasks:
+                shared_template_tasks.append(task)
             for cond in conditions:
                 for rep in range(1, args.reps + 1):
                     idx += 1
                     rid = f"r{idx:02d}"
                     dest = runs_dir / rid
                     shutil.copytree(
-                        template_dir,
+                        task_tpl,
                         dest,
                         ignore=shutil.ignore_patterns(*ignore_patterns) if ignore_patterns else None,
                     )
+                    if is_isolated_tpl and shared_dir.is_dir():
+                        shutil.copytree(
+                            shared_dir,
+                            dest,
+                            ignore=shutil.ignore_patterns(*ignore_patterns) if ignore_patterns else None,
+                            dirs_exist_ok=True,
+                        )
                     exec_prompt = _build_executor_prompt(
                         cond=cond,
                         task_id=task,
@@ -238,6 +261,13 @@ def cmd_init_runs(args: argparse.Namespace) -> int:
     manifest_path = out_dir / "eval_manifest.json"
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"Created {len(entries)} isolated run directories under {runs_dir}")
+    if len(tasks) > 1 and len(shared_template_tasks) == len(tasks):
+        print(
+            "[WARN] All tasks share a single template directory. To prevent cross-task fixture leakage "
+            "(e.g., Off runs inspecting another task's pre-stamped fixtures), organize per-task fixtures "
+            "under template/<TaskID>/ (plus optional template/_shared/).",
+            file=sys.stderr,
+        )
     if snapshot_dir_str:
         print(f"Created clean skill snapshot: {snapshot_dir_str}")
     print(f"Wrote manifest: {manifest_path}")
@@ -337,11 +367,53 @@ def _tfidf_cosine_similarities(target_terms: List[str], neighbor_terms_list: Lis
     return sims
 
 
+def _discover_skill_dirs(root: Path, max_depth: int = 3) -> List[Path]:
+    """Recursively locate skill directories containing SKILL.md up to max_depth."""
+    skip_dirs = {"skill_snapshot", "runs", "node_modules", "__pycache__", ".git", ".venv"}
+    found: List[Path] = []
+    if not root.is_dir():
+        return found
+
+    def _walk(cur: Path, depth: int) -> None:
+        if depth > max_depth:
+            return
+        try:
+            children = sorted(cur.iterdir(), key=lambda p: p.name.lower())
+        except OSError:
+            return
+        for child in children:
+            if not child.is_dir():
+                continue
+            if child.name.startswith(".") or child.name in skip_dirs:
+                continue
+            if (child / "SKILL.md").is_file():
+                found.append(child)
+            elif depth < max_depth:
+                _walk(child, depth + 1)
+
+    _walk(root, 1)
+    return found
+
+
 def cmd_build_triggers(args: argparse.Namespace) -> int:
     triggers_path = Path(args.triggers).resolve()
     skill_dir = Path(args.skill_dir).resolve()
-    neighbors_root = Path(args.neighbors_root).expanduser().resolve()
     out_dir = Path(args.out_dir).resolve()
+
+    raw_roots_arg = (args.neighbors_root or "").strip()
+    if raw_roots_arg:
+        neighbor_roots = [
+            Path(part.strip()).expanduser().resolve()
+            for part in raw_roots_arg.split(",")
+            if part.strip()
+        ]
+    else:
+        default_candidates = [
+            Path.home() / ".gemini" / "config" / "skills",
+            Path.home() / ".gemini" / "config" / "plugins",
+            Path.home() / ".gemini" / "antigravity" / "builtin" / "skills",
+        ]
+        neighbor_roots = [p.resolve() for p in default_candidates if p.is_dir()]
 
     if not triggers_path.is_file():
         print(f"[ERROR] Triggers file not found: {triggers_path}", file=sys.stderr)
@@ -363,19 +435,17 @@ def cmd_build_triggers(args: argparse.Namespace) -> int:
         target_terms = _tokenize_terms(target_name)
 
     raw_neighbors: List[Tuple[str, str, List[str]]] = []
-    if neighbors_root.is_dir():
-        for child in sorted(neighbors_root.iterdir(), key=lambda p: p.name.lower()):
-            if child.name.startswith(".") or not child.is_dir():
-                continue
+    seen_names: Set[str] = {target_name.lower()}
+    for root in neighbor_roots:
+        for child in _discover_skill_dirs(root, max_depth=3):
             if child.resolve() == skill_dir:
                 continue
             n_md = child / "SKILL.md"
-            if not n_md.is_file():
-                continue
             n_name, n_desc = _parse_name_desc(n_md)
             n_name = n_name or child.name
-            if n_name == target_name:
+            if n_name.lower() in seen_names:
                 continue
+            seen_names.add(n_name.lower())
             n_terms = _tokenize_terms(f"{n_name} {n_desc}")
             raw_neighbors.append((n_name, n_desc, n_terms))
 
@@ -421,6 +491,7 @@ def cmd_build_triggers(args: argparse.Namespace) -> int:
         "queries_count": len(queries),
         "trials": args.trials,
         "similarity_metric": "tfidf_cosine",
+        "neighbor_roots_scanned": [str(r) for r in neighbor_roots],
         "selected_neighbors": selected_neighbors,
         "trial_prompt_files": trial_files,
     }
@@ -440,8 +511,8 @@ def main() -> int:
     p_init.add_argument("--tasks", default="T1,T2", help="Comma-separated task IDs")
     p_init.add_argument("--conditions", default="Off,On", help="Comma-separated conditions")
     p_init.add_argument("--reps", type=int, default=3, help="Repetitions per cell (default: 3)")
-    p_init.add_argument("--ignore", default="baseline_raw,__pycache__,out", help="Comma-separated copytree ignore patterns")
-    p_init.add_argument("--verifier-cmd", default="", help="Optional verifier command template using {task} and {work_dir}")
+    p_init.add_argument("--ignore", default="baseline_raw,__pycache__,.git", help="Comma-separated copytree ignore patterns")
+    p_init.add_argument("--verifier-cmd", default="", help="Optional verifier command template using {task} (original case), {task_lower}, {work_dir}, and {run_id}")
     p_init.add_argument("--skill-dir", default="", help="Optional target skill dir to snapshot cleanly (strips eval/test files)")
     p_init.add_argument("--prompts-json", default="", help="Optional JSON mapping task IDs to prompts")
     p_init.set_defaults(func=cmd_init_runs)
@@ -456,7 +527,7 @@ def main() -> int:
     p_build = sub.add_parser("build-triggers", help="Build shuffled routing prompts with neighbor skill distractors")
     p_build.add_argument("--triggers", required=True, help="Path to triggers JSON (e.g. test.json)")
     p_build.add_argument("--skill-dir", required=True, help="Target skill directory")
-    p_build.add_argument("--neighbors-root", default=str(Path.home() / ".gemini" / "config" / "skills"), help="Root containing installed neighbor skills")
+    p_build.add_argument("--neighbors-root", default="", help="Comma-separated roots containing neighbor skills (default: auto-discover user, plugin, and builtin skills)")
     p_build.add_argument("--max-neighbors", type=int, default=10, help="Max nearest neighbor distractors (default: 10)")
     p_build.add_argument("--trials", type=int, default=3, help="Number of shuffled routing trials (default: 3)")
     p_build.add_argument("--out-dir", required=True, help="Output directory for router prompts")

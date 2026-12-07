@@ -29,7 +29,7 @@ python "SKILL_DIR/scripts/validate_skill.py" "SKILLS_ROOT_DIR" --scan-all --out-
 ```
 
 ### 2. Neighbor-Aware Trigger Routing Eval (Layer 2 — `E1`)
-Split ≥ 10 Positive/Negative queries 60/40, build distractor-packed router prompts, run k=3 trials, then score confusion:
+Split ≥ 10 Positive/Negative queries 60/40, build distractor-packed router prompts (auto-discovers user, plugin, and builtin neighbor skills unless `--neighbors-root` is set), run k=3 trials, then score `predictions.json` (`[{id: skill_or_none}, ...]`):
 ```powershell
 python "SKILL_DIR/scripts/prepare_eval.py" split-triggers "triggers.json" --out-dir "EVAL_DIR/triggers"
 python "SKILL_DIR/scripts/prepare_eval.py" build-triggers --triggers "EVAL_DIR/triggers/test.json" --skill-dir "TARGET_SKILL_DIR" --out-dir "EVAL_DIR/triggers/prompts"
@@ -37,20 +37,20 @@ python "SKILL_DIR/scripts/summarize_eval.py" score-triggers --truth "EVAL_DIR/tr
 ```
 
 ### 3. Isolated Cross-Model A/B Eval (Layer 3 — `E2`)
-Default: `flash_lite` vs `pro` × `Off` vs `On` × ≥ 2–3 verifiable tasks × k=3 trials (k=5-10 for release gates). Pass `--skill-dir` to snapshot cleanly (strips `evals/`/`tests/`):
+Default: `flash_lite` vs `pro` × `Off` vs `On` × ≥ 2–3 verifiable tasks × k=3 trials (k=5-10 for release gates). Organize per-task fixtures under `template/<TaskID>/` (plus optional `template/_shared/`) so `Off` runs cannot inspect another task's fixtures, and pass `--skill-dir` to snapshot cleanly:
 ```powershell
-python "SKILL_DIR/scripts/prepare_eval.py" init-runs --template "EVAL_DIR/template" --skill-dir "TARGET_SKILL_DIR" --out-dir "EVAL_DIR" --models flash_lite,pro --tasks T1,T2 --conditions Off,On --reps 3
+python "SKILL_DIR/scripts/prepare_eval.py" init-runs --template "EVAL_DIR/template" --skill-dir "TARGET_SKILL_DIR" --out-dir "EVAL_DIR" --models flash_lite,pro --tasks T1,T2 --conditions Off,On --reps 3 --verifier-cmd "python VERIFY.py --task {task} --work-dir {work_dir}"
 ```
-Run one fresh subagent per `eval_manifest.json` row using its `ExecutorPrompt` in `WorkDir`, then record `ConvID` (and run `--verifier-cmd` during `collect`).
+Run one fresh subagent per `eval_manifest.json` row (via `invoke_subagent` or `run_workflow` with `scripts/run_eval_workflow.py`), record `ConvID`, and verify during `collect` (`{task}` preserves case; `{task_lower}` is lowercase).
 
 ### 4. Multi-Harness Collect, Token-ROI Report & Size Ratchet (Layer 4)
 ```powershell
-python "SKILL_DIR/scripts/summarize_eval.py" collect --manifest "EVAL_DIR/eval_manifest.json" --harness auto --out "EVAL_DIR/results.csv" --out-diagnostics "EVAL_DIR/optimizer_feedback.json"
+python "SKILL_DIR/scripts/summarize_eval.py" collect --manifest "EVAL_DIR/eval_manifest.json" --harness auto --reverify --out "EVAL_DIR/results.csv" --out-diagnostics "EVAL_DIR/optimizer_feedback.json"
 python "SKILL_DIR/scripts/summarize_eval.py" report --csv "EVAL_DIR/results.csv" --lint-json "EVAL_DIR/layer1_lint.json" --trigger-json "EVAL_DIR/layer2_trigger.json" --baseline "EVAL_DIR/baseline_results.csv" --baseline-skill "BASELINE_SKILL_DIR" --candidate-skill "TARGET_SKILL_DIR" --history-tsv "EVAL_DIR/history.tsv" --out "EVAL_DIR/report.md"
 ```
-Optional README badges (`scripts/publish_badge.py`): `--badge-json` (static) or `--publish` (self-hosted Worker). See [references/badges.md](./references/badges.md).
+Optional README badges: pass `--badge-json` / `--publish` to `summarize_eval.py report` (or run `scripts/publish_badge.py` directly). See [references/badges.md](./references/badges.md).
 
 ## Guardrails
-1. **Isolation**: Always use fresh subagents, clean snapshots (`--skill-dir`), and isolated `runs/` workdirs.
+1. **Isolation**: Always use fresh subagents, clean snapshots (`--skill-dir`), per-task templates (`template/<TaskID>/`), explicit `WorkDir` paths, and isolated `runs/` workdirs.
 2. **Untrusted Skills**: Inspect third-party `scripts/` before executing with write access.
 3. **Fair Metrics**: Compare Pass Rate (pass@k, pass^k [p̂^k], Hake g) and **Pass-Only / ETPS (`Quota Stretch`)** before raw token medians.

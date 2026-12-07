@@ -26,7 +26,7 @@ Use Quick by default. Run the [Full workflow](./references/full-workflow.md) onl
    ```powershell
    python "SKILL_DIR/scripts/validate_skill.py" "TARGET_SKILL_DIR" --out "EVAL_DIR/layer1_lint.json"
    ```
-2. **Select One Representative Task**: Priority: (1) user-supplied task, (2) task from the Skill's examples, (3) task derived from the Skill's documented purpose. Prefer objectively verifiable outputs. If acceptance criteria are missing, ask the user before proceeding; do not fabricate success.
+2. **Require User-Supplied Evaluation Data**: Do not invent or auto-select tasks from the skill's examples or purpose. If the user only asks to evaluate a skill (e.g., "Evaluate X") without providing the task prompt, required input data/files, and acceptance criteria, stop before running `prepare_eval.py` and reply: `Please provide the required evaluation data for the skill; this skill only calculates scores.`
 3. **Prepare and run Off vs. On (2 isolated runs total)**. Put task inputs and `verify.py` in `EVAL_DIR/template/T1/`. Map `T1` to the exact task prompt in `EVAL_DIR/prompts.json`. Omit `--verifier-cmd` if no deterministic verifier is available.
    ```powershell
    python "SKILL_DIR/scripts/prepare_eval.py" init-runs --mode quick --template "EVAL_DIR/template" --prompts-json "EVAL_DIR/prompts.json" --skill-dir "TARGET_SKILL_DIR" --out-dir "EVAL_DIR" --models selected --tasks T1 --verifier-cmd "python verify.py"

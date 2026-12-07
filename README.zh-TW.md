@@ -2,20 +2,31 @@
 
 [English](./README.md) | **繁體中文**
 
-在自己電腦上實際跑 **關 Skill（Off）vs. 開 Skill（On）** 對照測試，確認你寫的 **Workflow 型 `SKILL.md`** 裝上去後，是不是真的能**減少任務執行失敗、省下 Token、讓輕量模型取代大模型**。
+在自己電腦上實際跑 **關 Skill（Off）vs. 開 Skill（On）** 對照測試，確認你寫的 **Workflow 型 `SKILL.md`** 裝上去後，是不是真的能**提升任務成功率或減少 Token 消耗**。
 
 ![skill-eval 概念圖](./assets/concept_eval.jpg)
 
 ## 它幫你做什麼？
 
-每個 Skill 都會先多佔一筆上下文 Token。`skill-eval` 用三個步驟幫你驗證這份 Skill 值不值得裝：
+每個 Skill 都會先多佔一筆上下文 Token。`skill-eval` 提供兩種評測模式：
 
-1. **快速體檢（`validate_skill.py`）**
-   不用花 Token，1 秒內先檢查 `SKILL.md` 是否符合各家 AI 工具（Antigravity、Claude Code、Codex、Copilot CLI、Gemini CLI）的載入規格，並抓出失效連結、多餘檔案與高風險指令；加上 `--scan-all` 可一次檢查整個資料夾裡的所有 Skill。
-2. **本機開／關對照測試（`prepare_eval.py`）**
-   建立乾淨隔離的測試資料夾，讓小模型與大模型分別在**沒裝 Skill（Off）**與**有裝 Skill（On）**的狀態下跑同一組任務。
-3. **自動讀紀錄與 0–10 評分（`summarize_eval.py`）**
-   自動讀取 Antigravity、Claude Code、Codex CLI、Gemini CLI 的本機執行紀錄，算出通過率、每次成功消耗的 Token（`ETPS`）、速度變化，以及「輕量模型替代效果（小模型＋Skill 取代大模型）」。
+1. **Quick Evaluation（預設 — 低 Token 快速驗證）**
+   適合日常開發與修改後立即驗證（「寫完 Skill，立刻測試」）：
+   - 執行 `validate_skill.py` 靜態檢查（0 LLM Token）。
+   - 使用 **1 個模型**、**1 個代表性任務**，各跑 **1 次 Off 與 1 次 On**（共 `2` 次執行，不派發多 Subagent、不跑 Trigger Routing）。
+   - 依據 `Uncached Input + Output` 與 **±5% 雜訊門檻**，給出 **`0–2` 分**（`IMPROVED`、`NO CLEAR IMPROVEMENT`、`REGRESSION`）或 **`Inconclusive`**。
+   - **不會**換算為 Full 的 `0–10` 分，也**不會**產生 Full 徽章。
+2. **Full Evaluation（選用 — 完整跨模型基準測試）**
+   僅在使用者明確要求完整評測時執行。涵蓋完整 4 層：靜態檢查（`E0`）、鄰近 Skill 混淆觸發率測試（`E1`）、多模型跨任務 A/B 重複測試（`E2`，`k ≥ 3`）、`0.0–10.0`（`A–F`）Token-ROI 報告（`ETPS`、額度放大倍數、輕量模型替代效果）、回歸把關與選用 README 徽章。
+
+兩種模式詳細比較請見 [references/modes.md](./references/modes.md)。
+
+## Quick 與 Full 評分差異與 Token 計算方式
+
+- **Quick 分數（`0–2` 或 `Inconclusive`）**：衡量單一任務表現（`2` = 原本失敗變成功，或通過且 Token 省 ≥ 5% 且無品質退化，或已驗證品質顯著提升；`1` = 皆通過且 Token 差異在 ±5% 雜訊內；`0` = On 失敗、品質退化或 Token 多 ≥ 5% 且無品質提升；`Inconclusive` = 皆失敗、無法驗證、比較無效或 Token 紀錄不完整）。不可將 Quick 分數換算成 Full 10 分制。
+- **Full 分數（`0.0–10.0`、`A–F`）**：須經多任務、多模型與證據門檻（`E0–E2`）驗證，方可產生完整報告與 README 徽章。
+- **Token 計算口徑**：主要比較 **`Uncached Input + Output`**（`(On - Off) / Off × 100`）。`Cache Read` 分開紀錄、不併入計算。Token 節省不直接等同於等比例金額節省（實際費用依各模型輸入／輸出／快取定價而異）。
+- **單任務限制**：Quick Evaluation 僅能證明受測單一任務的表現，無法推論跨任務穩定度、觸發準確率或跨模型通用性。
 
 ## 適用與不適用的 Skill 類型
 
@@ -58,14 +69,24 @@ git clone https://github.com/ethanchen-ai/skill-eval.git ~/.gemini/config/skills
 ```
 
 ```bash
-# 1. 對單一 Skill 做靜態體檢（或加 --scan-all 掃描整個 skills 資料夾）
-python scripts/validate_skill.py /path/to/skill --out-md eval_out/audit.md
+# --- Quick Evaluation（預設：1 模型 × 1 任務 × Off/On = 2 次執行）---
+# 1. 靜態體檢（0 LLM Token）
+python scripts/validate_skill.py /path/to/skill --out eval_out/layer1_lint.json
 
-# 2. 建立隔離的 Off vs. On 對照測試環境
+# 2. 建立 1 Off + 1 On 隔離測試環境
+python scripts/prepare_eval.py init-runs --mode quick --template eval_out/template \
+  --skill-dir /path/to/skill --out-dir eval_out --models selected --tasks T1
+
+# 3. 讀取本機紀錄並產出精簡 0-2 Quick 結果
+python scripts/summarize_eval.py collect --manifest eval_out/eval_manifest.json --harness auto --out eval_out/quick_results.csv
+python scripts/summarize_eval.py quick-report --csv eval_out/quick_results.csv --lint-json eval_out/layer1_lint.json --out eval_out/quick_report.md
+```
+
+若要執行 **Full Evaluation（選用）** 多模型（`flash_lite,pro`、`k=3`）完整基準測試：
+
+```bash
 python scripts/prepare_eval.py init-runs --template eval_out/template --skill-dir /path/to/skill \
   --out-dir eval_out --models flash_lite,pro --tasks T1,T2 --conditions Off,On --reps 3
-
-# 3. 自動讀取本機紀錄並產出 0-10 Token-ROI 報告
 python scripts/summarize_eval.py collect --manifest eval_out/eval_manifest.json --harness auto --out eval_out/results.csv
 python scripts/summarize_eval.py report --csv eval_out/results.csv --lint-json eval_out/layer1_lint.json --out eval_out/report.md
 ```

@@ -1559,6 +1559,307 @@ def cmd_report(args: argparse.Namespace) -> int:
     return 1 if gate_failed else 0
 
 
+def _parse_quick_row(row: Dict[str, str]) -> Dict[str, Any]:
+    """Normalize a single CSV row for Quick Evaluation."""
+    pf_raw = str(row.get("PassFail", "")).strip().lower()
+    if pf_raw == "pass":
+        pf: Optional[bool] = True
+    elif pf_raw == "fail":
+        pf = False
+    else:
+        pf = None
+
+    def _int_val(key: str) -> int:
+        try:
+            return int(float(row.get(key) or 0))
+        except (ValueError, TypeError):
+            return 0
+
+    def _float_val(key: str) -> float:
+        try:
+            return float(row.get(key) or 0.0)
+        except (ValueError, TypeError):
+            return 0.0
+
+    uncached = _int_val("UncachedInputTokens")
+    output = _int_val("OutputTokens")
+    cache_read = _int_val("CacheReadTokens")
+    tot = _int_val("TotalUncachedPlusOutput")
+    if tot <= 0 and (uncached > 0 or output > 0):
+        tot = uncached + output
+
+    return {
+        "run_id": row.get("RunID", ""),
+        "tier": row.get("Tier", ""),
+        "actual_model": row.get("ActualModel", "") or row.get("Tier", "") or "selected model",
+        "task": row.get("Task", "") or "T1",
+        "condition": row.get("Condition", ""),
+        "passed": pf,
+        "uncached_input": uncached,
+        "output": output,
+        "cache_read": cache_read,
+        "total_uncached_plus_output": tot,
+        "wall_time_sec": _float_val("WallTimeSec"),
+    }
+
+
+def compute_quick_score(
+    off: Optional[Dict[str, Any]],
+    on: Optional[Dict[str, Any]],
+    noise_threshold: float = 5.0,
+    quality_verdict: str = "equivalent",
+    invalid_comparison: str = "",
+) -> Dict[str, Any]:
+    """Compute Quick Evaluation 0-2 score (or Inconclusive) from 1 Off and 1 On run."""
+    reasons: List[str] = []
+    if invalid_comparison:
+        reasons.append(f"Valid Off/On comparison could not be performed: {invalid_comparison}")
+    if off is None or on is None:
+        reasons.append("Both Skill Off and Skill On runs are required for a Quick Evaluation.")
+    if off is not None and off["passed"] is None:
+        reasons.append("Skill Off task outcome could not be verified (PassFail is Unknown/unverified).")
+    if on is not None and on["passed"] is None:
+        reasons.append("Skill On task outcome could not be verified (PassFail is Unknown/unverified).")
+    if quality_verdict == "unverified":
+        reasons.append("Task quality could not be independently verified.")
+    if off is not None and on is not None:
+        if off["passed"] is False and on["passed"] is False:
+            reasons.append("Both Skill Off and Skill On failed the task.")
+        if off["total_uncached_plus_output"] <= 0 or on["total_uncached_plus_output"] <= 0:
+            reasons.append("Token accounting is incomplete (Uncached Input + Output is missing or zero).")
+
+    token_change_pct: Optional[float] = None
+    if off and on and off["total_uncached_plus_output"] > 0 and on["total_uncached_plus_output"] > 0:
+        token_change_pct = (
+            (on["total_uncached_plus_output"] - off["total_uncached_plus_output"])
+            / float(off["total_uncached_plus_output"])
+            * 100.0
+        )
+
+    if reasons:
+        return {
+            "overall": "INCONCLUSIVE",
+            "score": None,
+            "score_label": "Inconclusive",
+            "token_change_pct": token_change_pct,
+            "assessment": " ".join(reasons),
+            "observations": [
+                "No numerical score was assigned because the comparison is inconclusive.",
+            ],
+        }
+
+    assert off is not None and on is not None and token_change_pct is not None
+    off_pass = bool(off["passed"])
+    on_pass = bool(on["passed"])
+    observations: List[str] = []
+
+    if off_pass and not on_pass:
+        score = 0
+        overall = "REGRESSION"
+        assessment = "Skill On failed the task while Skill Off succeeded."
+        observations.append("The Skill did not improve task success and introduced a failure.")
+    elif quality_verdict == "regressed":
+        score = 0
+        overall = "REGRESSION"
+        assessment = "Skill On produced a verified quality regression compared to Skill Off."
+        observations.append("Verified output quality regressed under Skill On.")
+    elif not off_pass and on_pass:
+        score = 2
+        overall = "IMPROVED"
+        if token_change_pct > noise_threshold:
+            assessment = (
+                f"Skill On succeeded where Skill Off failed, though it used {token_change_pct:+.1f}% "
+                "more uncached input and output tokens."
+            )
+            observations.append("The Skill improved task completion but required additional tokens.")
+        else:
+            assessment = "Skill On succeeded where Skill Off failed."
+            observations.append("The Skill enabled task completion on this task.")
+    elif off_pass and on_pass and quality_verdict == "improved":
+        score = 2
+        overall = "IMPROVED"
+        if token_change_pct > noise_threshold:
+            assessment = (
+                f"Skill On delivered a verified quality improvement, trading off {token_change_pct:+.1f}% "
+                "more uncached input and output tokens."
+            )
+            observations.append("The Skill improved task quality but required additional tokens.")
+        else:
+            assessment = "Skill On delivered a verified quality improvement without increasing token cost."
+            observations.append("Verified output quality improved under Skill On.")
+    elif off_pass and on_pass and token_change_pct <= -noise_threshold:
+        score = 2
+        overall = "IMPROVED"
+        assessment = (
+            "The Skill completed the same task successfully while reducing "
+            "uncached input and output tokens."
+        )
+        observations.append(
+            f"Uncached input + output tokens decreased by {-token_change_pct:.1f}% "
+            f"(exceeding the {noise_threshold:.1f}% noise threshold)."
+        )
+    elif off_pass and on_pass and token_change_pct >= noise_threshold:
+        score = 0
+        overall = "REGRESSION"
+        assessment = (
+            f"Both conditions succeeded, but Skill On consumed {token_change_pct:+.1f}% more "
+            "uncached input and output tokens without a verified quality improvement."
+        )
+        observations.append(f"The Skill increased token consumption by {token_change_pct:.1f}%.")
+    else:
+        score = 1
+        overall = "NO CLEAR IMPROVEMENT"
+        assessment = (
+            f"Both conditions succeeded and token usage differed by {token_change_pct:+.1f}%, "
+            f"within the ±{noise_threshold:.1f}% noise threshold."
+        )
+        observations.append("The Off and On results are equivalent in this test.")
+
+    return {
+        "overall": overall,
+        "score": score,
+        "score_label": f"{score}/2",
+        "token_change_pct": token_change_pct,
+        "assessment": assessment,
+        "observations": observations[:2],
+    }
+
+
+def cmd_quick_report(args: argparse.Namespace) -> int:
+    csv_path = Path(args.csv).resolve()
+    if not csv_path.is_file():
+        print(f"[ERROR] CSV not found: {csv_path}", file=sys.stderr)
+        return 1
+
+    with csv_path.open("r", encoding="utf-8", newline="") as f:
+        raw_rows = list(csv.DictReader(f))
+
+    off_row: Optional[Dict[str, Any]] = None
+    on_row: Optional[Dict[str, Any]] = None
+    for r in raw_rows:
+        cond = str(r.get("Condition", "")).strip().lower()
+        if cond == "off" and off_row is None:
+            off_row = _parse_quick_row(r)
+        elif cond == "on" and on_row is None:
+            on_row = _parse_quick_row(r)
+
+    lint_data = json.loads(_read_text_safe(Path(args.lint_json))) if args.lint_json else None
+    quick = compute_quick_score(
+        off=off_row,
+        on=on_row,
+        noise_threshold=args.noise_threshold,
+        quality_verdict=args.quality_verdict,
+        invalid_comparison=args.invalid_comparison,
+    )
+
+    def _pf_str(r: Optional[Dict[str, Any]]) -> str:
+        if r is None or r["passed"] is None:
+            return "UNVERIFIED"
+        return "PASS" if r["passed"] else "FAIL"
+
+    def _int_str(r: Optional[Dict[str, Any]], key: str) -> str:
+        if r is None:
+            return "-"
+        return f"{r[key]:,}"
+
+    def _time_str(r: Optional[Dict[str, Any]]) -> str:
+        if r is None:
+            return "-"
+        return f"{r['wall_time_sec']:.0f}s"
+
+    model_label = (on_row or off_row or {}).get("actual_model") or "selected model"
+    token_change_str = (
+        f"{quick['token_change_pct']:+.1f}%" if quick["token_change_pct"] is not None else "N/A"
+    )
+
+    lines: List[str] = [
+        "# skill-eval Quick Result",
+        "",
+        f"**Overall: {quick['overall']}**",
+        "",
+    ]
+
+    if lint_data is not None:
+        lint_status = lint_data.get("status", "UNKNOWN")
+        lint_fails = len(lint_data.get("fails") or [])
+        lint_warns = len(lint_data.get("warns") or [])
+        lines.extend([
+            f"**Static Audit:** {lint_status} (fails: {lint_fails}, warns: {lint_warns})",
+            "",
+        ])
+
+    lines.extend([
+        "| Metric | Skill Off | Skill On |",
+        "| :--- | :---: | :---: |",
+        f"| Task Success | {_pf_str(off_row)} | {_pf_str(on_row)} |",
+        f"| Uncached Input | {_int_str(off_row, 'uncached_input')} | {_int_str(on_row, 'uncached_input')} |",
+        f"| Output | {_int_str(off_row, 'output')} | {_int_str(on_row, 'output')} |",
+        f"| Cache Read (excluded) | {_int_str(off_row, 'cache_read')} | {_int_str(on_row, 'cache_read')} |",
+        f"| Uncached + Output | {_int_str(off_row, 'total_uncached_plus_output')} | {_int_str(on_row, 'total_uncached_plus_output')} |",
+        f"| Execution Time | {_time_str(off_row)} | {_time_str(on_row)} |",
+        "",
+        f"**Quick Score: {quick['score_label']}**",
+        "",
+        f"**Token Change: {token_change_str}**",
+        "",
+        "**Assessment:**",
+        "",
+        quick["assessment"],
+    ])
+
+    if quick["observations"]:
+        lines.extend(["", "**Observations:**", ""])
+        for obs in quick["observations"]:
+            lines.append(f"- {obs}")
+
+    lines.extend([
+        "",
+        "**Evaluation Scope:**",
+        "",
+        "- Mode: Quick",
+        f"- Model: {model_label}",
+        "- Tasks: 1",
+        f"- Runs: {len(raw_rows)}",
+        "- Repetitions: 1",
+        "- Evidence: Single-task A/B comparison",
+        "",
+        "**Limitation:**",
+        "",
+        "This result demonstrates performance on the tested task only. It does not establish cross-task reliability, trigger-routing accuracy, or cross-model generalizability, and token changes do not directly represent equivalent financial savings.",
+    ])
+
+    md = "\n".join(lines) + "\n"
+    if args.out:
+        out_path = Path(args.out).resolve()
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(md, encoding="utf-8")
+        print(f"Wrote quick report: {out_path}")
+    else:
+        print(md)
+
+    if args.out_json or args.json:
+        payload = {
+            "mode": "quick",
+            "overall": quick["overall"],
+            "quick_score": quick["score"],
+            "score_label": quick["score_label"],
+            "token_change_pct": quick["token_change_pct"],
+            "noise_threshold_pct": args.noise_threshold,
+            "off": off_row,
+            "on": on_row,
+            "assessment": quick["assessment"],
+            "observations": quick["observations"],
+        }
+        if args.out_json:
+            jpath = Path(args.out_json).resolve()
+            jpath.parent.mkdir(parents=True, exist_ok=True)
+            jpath.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        if args.json:
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Score triggers, collect multi-harness logs, and generate Token-ROI reports.")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -1582,6 +1883,17 @@ def main() -> int:
     p_col.add_argument("--reverify", action="store_true", help="Re-run verifier even when PassFail is already set in manifest")
     p_col.add_argument("--out-diagnostics", default="", help="Optional path to write semantic optimizer_feedback.json")
     p_col.set_defaults(func=cmd_collect)
+
+    p_qrep = sub.add_parser("quick-report", help="Generate concise 0-2 Quick Evaluation report from 1 Off + 1 On run")
+    p_qrep.add_argument("--csv", required=True, help="Path to results.csv (1 Off + 1 On run)")
+    p_qrep.add_argument("--lint-json", default="", help="Optional Layer 1 validate_skill.py --json output")
+    p_qrep.add_argument("--out", default="", help="Optional output Markdown report path (e.g. quick_report.md)")
+    p_qrep.add_argument("--out-json", default="", help="Optional output JSON summary path")
+    p_qrep.add_argument("--json", action="store_true", help="Print JSON summary to stdout")
+    p_qrep.add_argument("--noise-threshold", type=float, default=5.0, help="Noise threshold percentage for token change (default: 5.0)")
+    p_qrep.add_argument("--quality-verdict", default="equivalent", choices=["equivalent", "improved", "regressed", "unverified"], help="Verified task quality comparison beyond Pass/Fail (default: equivalent)")
+    p_qrep.add_argument("--invalid-comparison", default="", help="Reason if a valid Off/On comparison could not be performed (forces Inconclusive)")
+    p_qrep.set_defaults(func=cmd_quick_report)
 
     p_rep = sub.add_parser("report", help="Generate 10-point scored Token-ROI report and optional Read-Only Regression Gate")
     p_rep.add_argument("--csv", default="", help="Path to results.csv (Layer 3)")

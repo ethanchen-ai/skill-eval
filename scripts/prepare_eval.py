@@ -186,10 +186,24 @@ def cmd_init_runs(args: argparse.Namespace) -> int:
             skill_name = parsed_name or src_skill.name
 
     prompts_map = _load_prompts(args.prompts_json)
-    models = [m.strip() for m in args.models.split(",") if m.strip()]
-    tasks = [t.strip() for t in args.tasks.split(",") if t.strip()]
+    mode = getattr(args, "mode", "full")
+    models_raw = args.models if args.models is not None else ("selected" if mode == "quick" else "flash_lite,pro")
+    tasks_raw = args.tasks if args.tasks is not None else ("T1" if mode == "quick" else "T1,T2")
+    reps = args.reps if args.reps is not None else (1 if mode == "quick" else 3)
+
+    models = [m.strip() for m in models_raw.split(",") if m.strip()]
+    tasks = [t.strip() for t in tasks_raw.split(",") if t.strip()]
     conditions = [c.strip() for c in args.conditions.split(",") if c.strip()]
     ignore_patterns = [p.strip() for p in args.ignore.split(",") if p.strip()]
+
+    if mode == "quick":
+        if len(models) != 1 or len(tasks) != 1 or reps != 1:
+            print(
+                "[ERROR] Quick mode requires exactly 1 model, 1 task, and 1 repetition "
+                f"(got models={len(models)}, tasks={len(tasks)}, reps={reps}).",
+                file=sys.stderr,
+            )
+            return 1
 
     def _resolve_task_template(task_id: str) -> Tuple[Path, bool]:
         exact = template_dir / task_id
@@ -211,7 +225,7 @@ def cmd_init_runs(args: argparse.Namespace) -> int:
             if not is_isolated_tpl and task not in shared_template_tasks:
                 shared_template_tasks.append(task)
             for cond in conditions:
-                for rep in range(1, args.reps + 1):
+                for rep in range(1, reps + 1):
                     idx += 1
                     rid = f"r{idx:02d}"
                     dest = runs_dir / rid
@@ -249,6 +263,7 @@ def cmd_init_runs(args: argparse.Namespace) -> int:
                     })
 
     manifest: Dict[str, Any] = {
+        "eval_mode": mode,
         "template_dir": str(template_dir),
         "runs_dir": str(runs_dir),
         "verifier_cmd": args.verifier_cmd or "",
@@ -505,12 +520,13 @@ def main() -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_init = sub.add_parser("init-runs", help="Create isolated run workdirs, clean skill snapshot & eval_manifest.json")
+    p_init.add_argument("--mode", choices=["quick", "full"], default="full", help="Evaluation mode preset (default: full for backward compatibility; use quick for 1 model x 1 task x Off/On x 1 rep)")
     p_init.add_argument("--template", required=True, help="Source fixture template directory")
     p_init.add_argument("--out-dir", required=True, help="Destination eval workspace directory")
-    p_init.add_argument("--models", default="flash_lite,pro", help="Comma-separated model tiers")
-    p_init.add_argument("--tasks", default="T1,T2", help="Comma-separated task IDs")
+    p_init.add_argument("--models", default=None, help="Comma-separated model tiers (default: selected in quick, flash_lite,pro in full)")
+    p_init.add_argument("--tasks", default=None, help="Comma-separated task IDs (default: T1 in quick, T1,T2 in full)")
     p_init.add_argument("--conditions", default="Off,On", help="Comma-separated conditions")
-    p_init.add_argument("--reps", type=int, default=3, help="Repetitions per cell (default: 3)")
+    p_init.add_argument("--reps", type=int, default=None, help="Repetitions per cell (default: 1 in quick, 3 in full)")
     p_init.add_argument("--ignore", default="baseline_raw,__pycache__,.git", help="Comma-separated copytree ignore patterns")
     p_init.add_argument("--verifier-cmd", default="", help="Optional verifier command template using {task} (original case), {task_lower}, {work_dir}, and {run_id}")
     p_init.add_argument("--skill-dir", default="", help="Optional target skill dir to snapshot cleanly (strips eval/test files)")

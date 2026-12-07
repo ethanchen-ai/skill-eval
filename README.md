@@ -14,7 +14,9 @@ Agents should install the repository root and confirm that the [skill-eval instr
 
 ## Use
 
-> Use `skill-eval` to evaluate the skill at `/path/to/skill`.
+> Evaluate `/path/to/skill` using `<input_file>`, task: `<task>`, pass if `<criteria>`.
+
+Provide the task prompt, input data, and acceptance criteria when requesting an evaluation (`skill-eval` only runs the benchmark and calculates scores).
 
 Quick uses the same model. In the [synthetic sample report](./docs/quick-start.md#sample-report), both runs pass and token usage falls from 1,100 to 1,000 with the skill on, a 9.1% reduction for that task. Ask for a **Full evaluation** to test skill selection, compare results across tasks and models, and generate a [README badge](./references/badges.md) (only completed Full evaluations qualify for a badge). [See cross-model benchmark results](./docs/benchmark-example.md).
 

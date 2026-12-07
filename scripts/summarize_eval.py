@@ -15,6 +15,7 @@ import argparse
 import csv
 import io
 import json
+import os
 import re
 import statistics
 import subprocess
@@ -900,6 +901,101 @@ def _append_history_tsv(
         ])
 
 
+def _handle_badge_outputs(
+    args: argparse.Namespace,
+    csv_path: Optional[Path],
+) -> Optional[int]:
+    if not args.badge_json and not args.publish:
+        return None
+    if not csv_path or not csv_path.is_file():
+        print("[ERROR] --csv is required when using --badge-json or --publish.", file=sys.stderr)
+        return 1
+
+    scripts_dir = str(Path(__file__).resolve().parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import publish_badge  # type: ignore
+
+    skill_md_arg = (args.skill_md or args.candidate_skill or "").strip()
+    skill_md_path: Optional[Path] = None
+    skill_sha256 = ""
+    if skill_md_arg:
+        skill_md_path = publish_badge.resolve_skill_md(skill_md_arg)
+        if not skill_md_path.is_file():
+            print(f"[ERROR] SKILL.md not found: {skill_md_path}", file=sys.stderr)
+            return 1
+        skill_sha256 = publish_badge.compute_file_sha256(skill_md_path)
+    elif args.publish:
+        print("[ERROR] --skill-md (or --candidate-skill) is required for --publish to compute SHA-256.", file=sys.stderr)
+        return 1
+
+    repo = (args.repo or "").strip()
+    if args.publish and not repo:
+        print("[ERROR] --repo (owner/name) is required for --publish.", file=sys.stderr)
+        return 1
+
+    skill_name = (args.skill_name or "").strip() or publish_badge.extract_skill_name(skill_md_path)
+
+    try:
+        payload = publish_badge.build_eval_payload(
+            csv_path=csv_path,
+            repo=repo or "local/skill-eval",
+            skill_name=skill_name,
+            skill_sha256=skill_sha256,
+            tier_filter=args.badge_tier,
+        )
+    except Exception as exc:
+        print(f"[ERROR] Failed to build badge payload: {exc}", file=sys.stderr)
+        return 1
+
+    if args.badge_json:
+        badge_obj = publish_badge.build_static_badge_json(payload, style=args.badge_style)
+        badge_path = Path(args.badge_json).resolve()
+        badge_path.parent.mkdir(parents=True, exist_ok=True)
+        badge_path.write_text(json.dumps(badge_obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(f"Wrote badge JSON: {badge_path}")
+        if repo:
+            rel_badge = badge_path.name
+            rel_report = Path(args.out).name if args.out else ""
+            try:
+                rel_badge = str(badge_path.relative_to(Path.cwd().resolve())).replace("\\", "/")
+            except ValueError:
+                pass
+            if args.out:
+                try:
+                    rel_report = str(Path(args.out).resolve().relative_to(Path.cwd().resolve())).replace("\\", "/")
+                except ValueError:
+                    pass
+            md_flat, md_hero = publish_badge.format_static_badge_markdown(
+                repo=repo,
+                badge_rel_path=rel_badge,
+                branch=args.badge_branch,
+                report_rel_path=rel_report,
+            )
+            print("\nREADME.md Static Badge Markdown (Standard):")
+            print(md_flat)
+            print("\nREADME.md Static Badge Markdown (Hero):")
+            print(md_hero)
+
+    if args.publish:
+        worker_url = (args.publish_url or os.environ.get("SKILL_EVAL_PUBLISH_URL", "")).strip()
+        secret = os.environ.get("SKILL_EVAL_PUBLISH_SECRET", "").strip()
+        if not worker_url or not secret:
+            print(
+                "[ERROR] --publish requires SKILL_EVAL_PUBLISH_URL (or --publish-url) and SKILL_EVAL_PUBLISH_SECRET.",
+                file=sys.stderr,
+            )
+            return 1
+        try:
+            result = publish_badge.publish_eval_report(worker_url, secret, payload)
+        except Exception as exc:
+            print(f"[ERROR] {exc}", file=sys.stderr)
+            return 1
+        print("\n" + publish_badge.format_publish_output(result))
+
+    return 0
+
+
 def cmd_report(args: argparse.Namespace) -> int:
     csv_path = Path(args.csv).resolve() if args.csv else None
     if csv_path and not csv_path.is_file():
@@ -1133,6 +1229,10 @@ def cmd_report(args: argparse.Namespace) -> int:
     else:
         print(md)
 
+    badge_rc = _handle_badge_outputs(args, csv_path)
+    if badge_rc is not None and badge_rc != 0:
+        return badge_rc
+
     return 1 if gate_failed else 0
 
 
@@ -1170,6 +1270,15 @@ def main() -> int:
     p_rep.add_argument("--candidate-skill", default="", help="Optional candidate SKILL.md or dir for Size Ratchet")
     p_rep.add_argument("--max-skill-growth", type=float, default=0.10, help="Max SKILL.md byte growth without Pass Rate lift (default: 0.10)")
     p_rep.add_argument("--history-tsv", default="", help="Optional history.tsv path to append run record")
+    p_rep.add_argument("--badge-json", default="", help="Optional output path for zero-backend static Shields.io Endpoint JSON")
+    p_rep.add_argument("--publish", action="store_true", help="Publish immutable report to a self-hosted Worker (SKILL_EVAL_PUBLISH_URL + SKILL_EVAL_PUBLISH_SECRET)")
+    p_rep.add_argument("--publish-url", default="", help="Optional Worker base URL override (defaults to SKILL_EVAL_PUBLISH_URL)")
+    p_rep.add_argument("--repo", default="", help="GitHub owner/repo slug (required for --publish; optional for --badge-json Markdown)")
+    p_rep.add_argument("--skill-name", default="", help="Optional skill name override for badge/report metadata")
+    p_rep.add_argument("--skill-md", default="", help="Path to SKILL.md or skill directory (falls back to --candidate-skill)")
+    p_rep.add_argument("--badge-tier", default="", help="Optional Tier filter (e.g. flash_lite, pro) for badge metrics")
+    p_rep.add_argument("--badge-style", default="", choices=["", "flat", "flat-square", "for-the-badge", "plastic"], help="Optional Shields.io style")
+    p_rep.add_argument("--badge-branch", default="main", help="Git branch for static GitHub Raw badge URL hint (default: main)")
     p_rep.set_defaults(func=cmd_report)
 
     args = parser.parse_args()

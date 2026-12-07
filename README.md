@@ -72,6 +72,32 @@ python scripts/summarize_eval.py report --csv eval_out/results.csv --lint-json e
 
 For scoring rules, trigger testing, and optional read-only regression gates, see [references/eval-methodology.md](./references/eval-methodology.md).
 
+## Token-Savings Badges (Zero-Backend or Self-Hosted)
+
+`summarize_eval.py report` supports two privacy-preserving ways to display a Shields.io Token Savings badge in your `README.md` (nothing is sent anywhere unless you explicitly pass `--publish`):
+
+### Option A: Zero-Backend Static Badge (`--badge-json`)
+No server or Cloudflare account needed. Generate a styled Shields.io Endpoint JSON file, commit it to your own GitHub repository, and point Shields.io to its `raw.githubusercontent.com` URL:
+
+```bash
+python scripts/summarize_eval.py report --csv eval_out/results.csv --out eval_out/report.md \
+  --badge-json skill-eval-badge.json --skill-md /path/to/SKILL.md --repo owner/repo
+```
+
+### Option B: Immutable Self-Hosted Report (`--publish`)
+For tamper-evident, third-party-hosted verification (with `SKILL.md` SHA-256 provenance and a read-only HTML report page), deploy the Cloudflare Workers + D1 badge service to **your own** Cloudflare Free Plan account and set your credentials locally:
+
+```bash
+export SKILL_EVAL_PUBLISH_URL="https://your-worker.your-subdomain.workers.dev"
+export SKILL_EVAL_PUBLISH_SECRET="your-secret"
+
+python scripts/summarize_eval.py report --csv eval_out/results.csv --out eval_out/report.md \
+  --publish --skill-md /path/to/SKILL.md --repo owner/repo
+```
+
+- **Built-in Quality Gate**: If `skill_pass_rate < baseline_pass_rate`, the badge automatically locks to **orange** (`⚠ -XX.X% · Degraded X/Y`) so token savings are never advertised when task accuracy drops.
+- **Privacy**: `--publish` aggregates only token/pass metrics and per-task summaries; local file paths and `ConvID`s are never uploaded.
+
 ## Related Work & Acknowledgments
 
 `skill-eval` focuses on **zero-dependency local Token-ROI benchmarking for workflow skills** (multi-harness session log parsing, `ETPS`, `Quota Stretch`, and `Model Downgrade Savings`) and complements broader skill tooling:

@@ -72,6 +72,32 @@ python scripts/summarize_eval.py report --csv eval_out/results.csv --lint-json e
 
 詳細評分規則、觸發率測試與選用改版回歸關卡，請見 [references/eval-methodology.zh-TW.md](./references/eval-methodology.zh-TW.md)。
 
+## 動態 Token 節省徽章（免架站或自架皆可）
+
+`summarize_eval.py report` 提供兩種不共用他人伺服器、完全保護隱私的 Shields.io 徽章產生方式（除非明確加上 `--publish`，否則不會連往任何外部服務）：
+
+### 方案 A：免架站靜態徽章（`--badge-json`）
+完全不需伺服器或 Cloudflare 帳號。直接產出同款樣式的 Shields.io Endpoint JSON，連同報告放進你自己的 GitHub Repo，再用 `raw.githubusercontent.com` 網址即可顯示：
+
+```bash
+python scripts/summarize_eval.py report --csv eval_out/results.csv --out eval_out/report.md \
+  --badge-json skill-eval-badge.json --skill-md /path/to/SKILL.md --repo owner/repo
+```
+
+### 方案 B：可溯源不可竄改報告頁（`--publish`）
+若希望對外提供**無法事後竄改**的唯讀報告頁與 `SKILL.md` SHA-256 雜湊比對，可將 Cloudflare Workers + D1 服務部署到**你自己的** Cloudflare 免費帳號，並在本地設定環境變數：
+
+```bash
+export SKILL_EVAL_PUBLISH_URL="https://your-worker.your-subdomain.workers.dev"
+export SKILL_EVAL_PUBLISH_SECRET="your-secret"
+
+python scripts/summarize_eval.py report --csv eval_out/results.csv --out eval_out/report.md \
+  --publish --skill-md /path/to/SKILL.md --repo owner/repo
+```
+
+- **內建品質閘門（防灌水）**：只要 `skill_pass_rate < baseline_pass_rate`，徽章就會自動鎖定成**橘色**並顯示 `⚠ -XX.X% · Degraded X/Y`，避免以犧牲正確率換取虛高省 Token 數字。
+- **隱私隔離**：上傳內容僅含彙總數據與逐題 Token／通過率摘要，絕不會夾帶本機路徑或 `ConvID`。
+
 ## 相關專案與致謝
 
 `skill-eval` 專注於**零外部依賴的 Workflow 型 Skill 本機 Token-ROI 實測**（多工具本機日誌自動解析、`ETPS`、額度放大倍數與輕量模型替代效果），與社群中其他優秀工具形成互補：

@@ -48,6 +48,7 @@ Run one fresh subagent per `eval_manifest.json` row using its `ExecutorPrompt` i
 python "SKILL_DIR/scripts/summarize_eval.py" collect --manifest "EVAL_DIR/eval_manifest.json" --harness auto --out "EVAL_DIR/results.csv" --out-diagnostics "EVAL_DIR/optimizer_feedback.json"
 python "SKILL_DIR/scripts/summarize_eval.py" report --csv "EVAL_DIR/results.csv" --lint-json "EVAL_DIR/layer1_lint.json" --trigger-json "EVAL_DIR/layer2_trigger.json" --baseline "EVAL_DIR/baseline_results.csv" --baseline-skill "BASELINE_SKILL_DIR" --candidate-skill "TARGET_SKILL_DIR" --history-tsv "EVAL_DIR/history.tsv" --out "EVAL_DIR/report.md"
 ```
+Optional Shields.io badge outputs on `report` (via `scripts/publish_badge.py`): add `--badge-json "EVAL_DIR/skill-eval-badge.json" --repo "owner/repo"` for zero-backend static JSON, or `--publish --repo "owner/repo" --skill-md "TARGET_SKILL_DIR/SKILL.md"` (uses your own `SKILL_EVAL_PUBLISH_URL` + `SKILL_EVAL_PUBLISH_SECRET` env vars) for an immutable Worker report.
 
 ## Guardrails
 1. **Isolation**: Always use fresh subagents, clean snapshots (`--skill-dir`), and isolated `runs/` workdirs.

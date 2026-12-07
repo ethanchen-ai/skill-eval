@@ -1,4 +1,4 @@
-# Skill Evaluation Methodology & Literature Reference (v2.0)
+# Skill Evaluation Methodology & Literature Reference (v2.1)
 
 > 📍 **Overview**
 >
@@ -16,8 +16,8 @@ Just like a polished resume cannot prove someone can ship production code, `skil
 
 | Stage | Command | What It Verifies |
 | :---: | :--- | :--- |
-| **E0** | `validate_skill.py` (zero tokens) | **Static Check**: Valid YAML frontmatter, no dead links or risky commands, and lightweight description-length/UTF-16 harness checks (aligned with the Agent Skills spec and [NVIDIA SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator) thresholds). |
-| **E1** | `score-triggers` | **Trigger Routing Test**: Tests whether the agent invokes the skill when appropriate—and avoids false triggers—among installed neighbor skills (`F1` score). |
+| **E0** | `validate_skill.py` (zero tokens) | **Static Check**: Valid YAML frontmatter, no dead links or risky commands, CJK-aware `est_tokens`, `SkillReducer`-inspired Core-Rule Density `[HINT]`, optional `--manifest` preflight, and lightweight description-length/UTF-16 harness checks (aligned with the Agent Skills spec and [NVIDIA SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator) thresholds). |
+| **E1** | `score-triggers` | **Trigger Routing Test**: Uses stopword-filtered **TF-IDF cosine** neighbor sampling (`build-triggers`) to test whether the agent invokes the skill when appropriate—and avoids false triggers—among installed neighbor skills (`F1` score). |
 | **E2** | Isolated A/B Benchmark | **Live Task Benchmark**: Runs identical verifiable workflow tasks **without the skill (Off)** vs. **with the skill (On)** across models to measure pass rate, speed, and token usage. |
 | **E3** | Live Production Run | **Real-World Sign-Off**: Manual verification of safety and external side effects in a real environment. |
 
@@ -42,13 +42,13 @@ In **Stage E2**, `skill-eval` tests the same skill across model tiers. In Antigr
 | **Frontier / Reasoning** | Complex synthesis | `pro` | Does the skill cut wall time and output bloat without over-constraining reasoning? |
 | **Pinned UI Model** | Exact comparison | `inherit` | Reuses the currently selected UI model for exact before/after regression checks. |
 
-The highest-leverage cross-model metric in E2 is **Model Downgrade Savings (`Frontier Off -> Lightweight On`)**:
+The highest-leverage cross-model metric in E2 is **Model Downgrade Savings (`Higher-Tier Off -> Lower-Tier On`)**:
 
 > [!TIP]
-> **🔧 Know-how | What Is Model Downgrade Savings (`Frontier Off -> Lightweight On`)?**
+> **🔧 Know-how | What Is Model Downgrade Savings (`Higher-Tier Off -> Lower-Tier On`)?**
 >
-> - **Scenario**: Routine tasks currently require a slow, expensive frontier model (`pro`) to pass.
-> - **How It Works**: In **Stage E2**, whenever `flash_lite` (On) matches or beats the pass rate of `pro` (Off), `summarize_eval.py report` pairs them directly and reports **Speedup**, **ETPS Token Delta**, and **Output Token Savings**.
+> - **Scenario**: Routine tasks currently require a slow, expensive frontier model (`pro`, `opus`, `gpt-5`) or mid-tier model (`sonnet`, `flash`) to pass.
+> - **How It Works**: In **Stage E2**, `summarize_eval.py report` uses a 3-tier ordinal hierarchy (`Lightweight < Balanced < Frontier`, overridable via `--tier-order`). Whenever any lower-tier model (`On`) matches or beats a higher-tier model (`Off`) in pass rate, it pairs them directly and reports **Speedup**, **ETPS Token Delta**, and **Output Token Savings**.
 > - **Why**: Like a senior engineer writing a crisp SOP for a junior teammate—with clear instructions and scripts, a lightweight model doesn't need heavy reasoning to get it right.
 > - **Without It**: You keep burning frontier quota on predictable tasks that a fast model + skill can finish 15–20x faster.
 
@@ -85,7 +85,7 @@ In scoring, **`pass^k` feeds directly into Layer 3a**, while `pass@k` shows whet
 > [!NOTE]
 > **📖 Term | `pass@k` vs. `pass^k` ("pass power k")**
 >
-> - **Definition**: **`pass@k`** originated in code generation benchmarks ([Chen et al., 2021](https://arxiv.org/abs/2107.03374))—the chance that at least 1 of `k` attempts passes (capability ceiling; empirically `100%` if `>= 1` passes). **`pass^k`** was introduced by [*τ-bench*](https://arxiv.org/abs/2406.12045) for tool-using agents—the probability that **all `k` consecutive attempts succeed** (`p̂^k`, production consistency).
+> - **Definition**: **`pass@k`** originated in code generation benchmarks ([Chen et al., 2021](https://arxiv.org/abs/2107.03374))—the chance that at least 1 of `k` attempts passes (capability ceiling; empirically `100%` if `>= 1` passes). **`pass^k`** was introduced by [*τ-bench*](https://arxiv.org/abs/2406.12045) for tool-using agents—the probability that **all `k` consecutive attempts succeed** (production consistency). Note that `skill-eval` reports the plug-in estimator **`p̂^k = (c/k)^k`** (e.g., 2/3 passes yields `30%`), rather than τ-bench's combinatorial `C(c,k)/C(n,k)`.
 > - **Simple Example**: At a `50%` single-run pass rate over 3 trials, theoretical `pass@3` is `87.5%`, while `pass^3` drops to `12.5%`. For unattended automation, trust `pass^k`, not `pass@k`.
 
 ### ② Hake's Normalized Gain (`g`)
@@ -131,7 +131,8 @@ Sums all `UncachedInput + Output` tokens across all `k` trials (including failed
 ### ⑤ Quota Stretch & Skill Context Payback
 
 - **Quota Stretch**: `ETPS_Off / ETPS_On` (e.g., `2.0x` means the same token budget completes twice as many successful tasks). When `Off` fails completely (`0%`) and `On` succeeds, the report prints **`Unlocked (0->Pass)`**.
-- **Skill Context Payback**: Median per-run token savings divided by upfront `SKILL.md` load tokens (`est_tokens`).
+- **Skill Context Payback**: Median per-run token savings divided by upfront `SKILL.md` load tokens (`est_tokens`, estimated using mixed CJK `~1.5 tok/char` and ASCII `~0.25 tok/char` heuristics).
+- **Paired Difference 95% CI ([Miller, 2024](https://arxiv.org/abs/2411.00640)) & Validity Alert Dichotomy**: Across `>= 2` A/B cells, Section 2 reports per-cell paired difference means (`On - Off`) with 95% Student-t confidence intervals, and separates **`0% -> 0%`** cells as `[WARN] Task Validity Alert` (check task/verifier/environment) from **`100% -> 100%`** **`Regression-Only Cell`**s.
 
 > [!NOTE]
 > **📖 Term | `Unlocked (0->Pass)` & `Payback`**
@@ -157,15 +158,14 @@ Sums all `UncachedInput + Output` tokens across all `k` trials (including failed
 
 For each `(Tier, Task)` pair with both `Off` and `On` trials, compute `r ∈ [0, 1]`:
 
-1. **Pass Rate Regression**: If `Pass_On < Pass_Off`, then `r = 0`.
+1. **Pass Rate Regression or Zero On Passes**: If `Pass_On < Pass_Off` or `Passes_On == 0`, then `r = 0` (faster failures never earn efficiency points).
 2. **Reliability Lift (`rel_ratio`)**: `rel_lift = max(0, Pass_On - Pass_Off)`; if `rel_lift > 0`, `rel_ratio = min(1.0, 0.5 + rel_lift)`, else `0`.
 3. **Efficiency Gain (`eff_ratio`)**:
    - Uses **Pass-Only Medians** when both `Off` and `On` have passing trials; otherwise falls back to all-run medians.
    - Computes clamped savings for **Wall Time**, **Total Tokens (Uncached + Output)**, and **Output Tokens**: `gain(old, new) = clamp((old - new) / old, -0.5, 1.0)`.
-   - Averages the three into `eff_avg`:
-     - If `rel_lift <= 0` and `eff_avg <= 0`: `eff_ratio = 0`.
-     - If `eff_avg <= 0` (with positive reliability lift): `eff_ratio = max(0, 0.4 + eff_avg)`.
-     - If `0 < eff_avg < 0.40`: `eff_ratio = 0.4 + (eff_avg / 0.40) × 0.6`.
+   - Averages the three into `eff_avg` and applies a continuous 5% noise deadzone curve:
+     - If `eff_avg < 0.05`: `eff_ratio = 0.0` (filters out trial-to-trial noise).
+     - If `0.05 <= eff_avg < 0.40`: `eff_ratio = (eff_avg - 0.05) / 0.35`.
      - If `eff_avg >= 0.40`: `eff_ratio = 1.0`.
 4. **Combine**: If `rel_lift > 0`, `r = max(rel_ratio, eff_ratio)`; else `r = eff_ratio`. Multiply the mean `r` across all pairs by `2.5`.
 
@@ -181,13 +181,13 @@ For each `(Tier, Task)` pair with both `Off` and `On` trials, compute `r ∈ [0,
 | **D** | `6.0 – 6.9` | **Needs major revision**: do not ship as-is; also the hard cap when a hardcoded secret is detected. |
 | **F** | `< 6.0` | **Failing**: spec errors, frequent task failures, or negative A/B impact. |
 
-To prevent static-lint inflation, `skill-eval` caps overall Grade at **`C`** whenever E2 shows zero runtime lift:
+To prevent static-lint inflation and silent regressions, `skill-eval` caps overall Grade at **`C`** whenever E2 shows negligible runtime lift (`avg_ab_ratio < 0.10` with zero reliability lift) or net pass-rate regression (`any cell regressed` with `net_pass_lift <= 0`):
 
 > [!TIP]
-> **🔧 Know-how | Why Cap Grade at `C` When Runtime Lift Is Zero?**
+> **🔧 Know-how | Why Cap Grade at `C` When Runtime Lift Is Zero or Pass Rate Regresses?**
 >
-> - **Scenario**: A `SKILL.md` scores perfectly on linting (`E0`) and triggers (`E1`), but **Stage E2** A/B trials show zero pass-rate lift and zero efficiency gain (`Layer 3b == 0.0`).
-> - **How It Works**: Overall Grade is hard-capped at **`C`**, regardless of high static scores.
+> - **Scenario**: A `SKILL.md` scores perfectly on linting (`E0`) and triggers (`E1`), but **Stage E2** A/B trials show zero/negligible runtime lift (`avg_ab_ratio < 0.10` and zero reliability lift) or a pass-rate drop with no net lift.
+> - **How It Works**: Overall Grade is hard-capped at **`C`** (`capped: zero/negligible runtime lift` or `capped: pass-rate regression`), regardless of high static scores.
 > - **Why**: A well-formatted manual that doesn't actually help in practice should never receive an `A` or `B`.
 > - **Without It**: Bloated, zero-impact skills would look "high quality" while silently wasting context tokens on every prompt.
 
@@ -203,7 +203,7 @@ When you manually revise a workflow `SKILL.md` (e.g., `v1` → `v2`), pass `--ba
 > **🔧 Know-how | What Does the Read-Only Size-based Ratchet Gate Check?**
 >
 > - **Scenario**: After editing `SKILL.md`, you want to confirm the new version did not grow longer without measurable improvement.
-> - **How It Works**: Comparing against `--baseline` fails the gate (`RATCHET GATE: FAIL`, exit code `1`) if any `(Tier, Task)` Pass Rate drops, Total Tokens increase beyond `--max-token-regression` (default `20%`), `SKILL.md` grows beyond `--max-skill-growth` (default `10%`) without pass-rate lift, or `SKILL.md` grows without either pass-rate lift or at least `5%` token savings. You decide whether to keep or revert the edit.
+> - **How It Works**: Comparing against `--baseline` fails the gate (`RATCHET GATE: FAIL`, exit code `1`) if any `(Tier, Task)` Pass Rate drops, **`ETPS` (Expected Tokens Per Success)** increases beyond `--max-token-regression` (default `20%`; unlocking `0->Pass` automatically passes), `SKILL.md` grows beyond `--max-skill-growth` (default `10%`) without pass-rate lift, or `SKILL.md` grows without either pass-rate lift or at least `5%` `ETPS` savings. It also records **Protocol Provenance** (`actual_models`, `harness`, `skill_sha256`) in `--history-tsv` and emits `[WARN] Provenance Drift` whenever the underlying `ActualModel` or `Harness` changed vs. `--baseline`. You decide whether to keep or revert the edit.
 > - **Why**: Locks in your best baseline so every iteration must be more accurate, more token-efficient, or more concise.
 > - **Without It**: Repeated ad-hoc patches steadily bloat `SKILL.md`, diluting key instructions and burning more context tokens on every run.
 
@@ -218,7 +218,9 @@ When you manually revise a workflow `SKILL.md` (e.g., `v1` → `v2`), pass `--ba
 
 ---
 
-## Further Reading (References & Repos, Verified as of `2026-12-06`)
+## Further Reading (References & Repos, Verified as of `2026-12-07`)
+
+- Evan Miller: [*Adding Error Bars to Evals: A Statistical Approach to Language Model Evaluations*](https://arxiv.org/abs/2411.00640) (paper `2024-11-01`, Paired Difference 95% CI methodology)
 
 - Microsoft Research: [*SkillOpt: Executive Strategy for Self-Evolving Agent Skills*](https://arxiv.org/abs/2605.23904) (paper `2026-05-25`; [GitHub](https://github.com/microsoft/SkillOpt) `2026-12-02`)
 - Microsoft Research: [*SkillLens*](https://arxiv.org/abs/2605.23899) (paper `2026-05-22`; [GitHub](https://github.com/microsoft/SkillLens) `2026-12-02`)

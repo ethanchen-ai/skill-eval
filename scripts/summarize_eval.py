@@ -13,8 +13,10 @@ Zero external dependencies (Python 3.8+ standard library only).
 
 import argparse
 import csv
+import hashlib
 import io
 import json
+import math
 import os
 import re
 import statistics
@@ -30,8 +32,60 @@ DEFAULT_BRAIN_DIR = Path.home() / ".gemini" / "antigravity" / "brain"
 CHILD_CONVID_RE = re.compile(r'"conversationId"\s*:\s*"([0-9a-fA-F-]{36})"')
 SCRIPT_EXTS = {".py", ".sh", ".ps1", ".js", ".ts"}
 
-LIGHTWEIGHT_TIERS = ("flash_lite", "flash-lite", "flash", "haiku", "mini", "nano", "sonnet")
-FRONTIER_TIERS = ("pro", "opus", "carbon", "hydrogen")
+TIER_LIGHTWEIGHT_TOKENS = {"lite", "haiku", "mini", "nano", "small", "fast"}
+TIER_BALANCED_TOKENS = {"flash", "sonnet", "medium", "balanced", "standard", "default"}
+TIER_FRONTIER_TOKENS = {"pro", "opus", "ultra", "max", "o1", "o3", "o4", "frontier", "reasoning", "large"}
+
+EFF_NOISE_DEADZONE = 0.05
+EFF_FULL_GAIN = 0.40
+
+# Two-tailed 95% Student-t critical values by degrees of freedom (df = 1..30)
+T_CRIT_95 = {
+    1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571,
+    6: 2.447, 7: 2.365, 8: 2.306, 9: 2.262, 10: 2.228,
+    11: 2.201, 12: 2.179, 13: 2.160, 14: 2.145, 15: 2.131,
+    16: 2.120, 17: 2.110, 18: 2.101, 19: 2.093, 20: 2.086,
+    21: 2.080, 22: 2.074, 23: 2.069, 24: 2.064, 25: 2.060,
+    26: 2.056, 27: 2.052, 28: 2.048, 29: 2.045, 30: 2.042,
+}
+
+
+def _tier_rank(tier: str, custom_order: Optional[Dict[str, int]] = None) -> Optional[int]:
+    """Map model tier label to ordinal capability rank (0=Lightweight, 1=Balanced, 2=Frontier)."""
+    norm = tier.strip().lower()
+    if custom_order and norm in custom_order:
+        return custom_order[norm]
+    tokens = {t for t in re.split(r"[^a-z0-9]+", norm) if t}
+    if not tokens:
+        return None
+    if tokens & TIER_LIGHTWEIGHT_TOKENS:
+        return 0
+    if (tokens & TIER_FRONTIER_TOKENS) or ("gpt5" in tokens) or ("gpt" in tokens and "5" in tokens):
+        return 2
+    if (tokens & TIER_BALANCED_TOKENS) or ("gpt" in tokens and any(t.startswith("4") for t in tokens)):
+        return 1
+    return None
+
+
+def _paired_diff_ci(diffs: List[float]) -> Optional[Dict[str, float]]:
+    """Compute paired-difference mean and 95% Student-t CI (Miller, 2024)."""
+    n = len(diffs)
+    if n < 2:
+        return None
+    mean_v = statistics.mean(diffs)
+    sd_v = statistics.stdev(diffs)
+    se_v = sd_v / math.sqrt(n)
+    t_crit = T_CRIT_95.get(n - 1, 1.960)
+    margin = t_crit * se_v
+    return {
+        "n": float(n),
+        "mean": mean_v,
+        "sd": sd_v,
+        "se": se_v,
+        "t_crit": t_crit,
+        "ci_low": mean_v - margin,
+        "ci_high": mean_v + margin,
+    }
 
 
 def _read_text_safe(path: Path) -> str:
@@ -239,7 +293,11 @@ def _parse_antigravity_recursive(
 
 def _parse_claude_code_jsonl(path: Path) -> Dict[str, Any]:
     models: List[str] = []
-    inp = cache = out = tools = turns = 0
+    turns = tools = 0
+    no_id_inp = no_id_cache = no_id_out = 0
+    msg_usage: Dict[str, Tuple[int, int, int]] = {}
+    seen_msg_ids: Set[str] = set()
+    seen_tool_ids: Set[str] = set()
     ts: List[datetime] = []
     ad_hoc_scripts: List[str] = []
 
@@ -255,18 +313,34 @@ def _parse_claude_code_jsonl(path: Path) -> Dict[str, Any]:
             ts.append(dt)
         msg = obj.get("message")
         if isinstance(msg, dict) and (msg.get("usage") or msg.get("role") == "assistant"):
-            turns += 1
+            msg_id = str(msg.get("id") or "").strip()
+            if not msg_id or msg_id not in seen_msg_ids:
+                turns += 1
+                if msg_id:
+                    seen_msg_ids.add(msg_id)
             m = str(msg.get("model") or "").strip()
             if m and m not in models:
                 models.append(m)
             usage = msg.get("usage") or {}
-            inp += int(usage.get("input_tokens") or 0) + int(usage.get("cache_creation_input_tokens") or 0)
-            cache += int(usage.get("cache_read_input_tokens") or 0)
-            out += int(usage.get("output_tokens") or 0)
+            u_inp = int(usage.get("input_tokens") or 0) + int(usage.get("cache_creation_input_tokens") or 0)
+            u_cache = int(usage.get("cache_read_input_tokens") or 0)
+            u_out = int(usage.get("output_tokens") or 0)
+            if msg_id:
+                prev_inp, prev_cache, prev_out = msg_usage.get(msg_id, (0, 0, 0))
+                msg_usage[msg_id] = (max(prev_inp, u_inp), max(prev_cache, u_cache), max(prev_out, u_out))
+            else:
+                no_id_inp += u_inp
+                no_id_cache += u_cache
+                no_id_out += u_out
             content = msg.get("content") or []
             if isinstance(content, list):
                 for block in content:
                     if isinstance(block, dict) and block.get("type") == "tool_use":
+                        tool_id = str(block.get("id") or "").strip()
+                        if tool_id:
+                            if tool_id in seen_tool_ids:
+                                continue
+                            seen_tool_ids.add(tool_id)
                         tools += 1
                         bname = str(block.get("name") or "").lower()
                         if "write" in bname:
@@ -275,6 +349,10 @@ def _parse_claude_code_jsonl(path: Path) -> Dict[str, Any]:
                                 if ext in binput:
                                     ad_hoc_scripts.append(bname + ":" + ext)
                                     break
+
+    inp = no_id_inp + sum(v[0] for v in msg_usage.values())
+    cache = no_id_cache + sum(v[1] for v in msg_usage.values())
+    out = no_id_out + sum(v[2] for v in msg_usage.values())
     return {
         "models": models,
         "inp": inp,
@@ -376,7 +454,7 @@ def _parse_gemini_cli_json(path: Path) -> Dict[str, Any]:
                 c_tok = int(tok.get("cached") or 0)
                 inp += max(0, raw_in - c_tok)
                 cache += c_tok
-                out += int(tok.get("output") or 0)
+                out += int(tok.get("output") or 0) + int(tok.get("thoughts") or 0)
             tools += len(msg.get("toolCalls") or [])
 
     return {
@@ -418,6 +496,7 @@ def parse_transcript(
 ) -> Dict[str, Any]:
     empty = {
         "ActualModel": "",
+        "Harness": "",
         "UncachedInputTokens": 0,
         "CacheReadTokens": 0,
         "OutputTokens": 0,
@@ -472,6 +551,7 @@ def parse_transcript(
     dur = round((max(ts) - min(ts)).total_seconds(), 1) if len(ts) >= 2 else 0.0
     return {
         "ActualModel": "+".join(parsed["models"]),
+        "Harness": effective_harness,
         "UncachedInputTokens": parsed["inp"],
         "CacheReadTokens": parsed["cache"],
         "OutputTokens": parsed["out"],
@@ -547,6 +627,7 @@ def cmd_collect(args: argparse.Namespace) -> int:
             "RunID": item["RunID"],
             "Tier": item["Tier"],
             "ActualModel": metrics["ActualModel"],
+            "Harness": metrics["Harness"],
             "Condition": item["Condition"],
             "Task": item["Task"],
             "Rep": item["Rep"],
@@ -662,6 +743,7 @@ def _grade_from_10(
     security_red_flag: bool = False,
     evidence_level: str = "E2",
     cap_zero_lift: bool = False,
+    cap_pass_regression: bool = False,
 ) -> str:
     if score >= 9.0:
         g = "A"
@@ -678,8 +760,10 @@ def _grade_from_10(
         return "D (capped: security finding)"
     if evidence_level in {"E0", "E1"}:
         return f"{g} ({evidence_level} Only: runtime unverified)"
+    if cap_pass_regression and g in {"A", "B"}:
+        return "C (capped: pass-rate regression)"
     if cap_zero_lift and g in {"A", "B"}:
-        return "C (capped: zero/negative runtime lift)"
+        return "C (capped: zero/negligible runtime lift)"
     return g
 
 
@@ -725,6 +809,9 @@ def compute_overall_score(
     ab_pairs_evaluated = 0
     any_rel_lift = False
     l3b = 0.0
+    avg_ab_ratio = 0.0
+    regressed_cells: List[str] = []
+    net_pass_deltas: List[float] = []
 
     if summary:
         on_cells = [v for (_, _, cond), v in summary.items() if cond == "On"]
@@ -737,7 +824,7 @@ def compute_overall_score(
             breakdown.append((
                 "Layer 3a: Cross-Model Reliability (On)",
                 f"{l3a:.2f} / 3.50",
-                f"avg Pass={avg_pass*100:.1f}%, avg pass^k={avg_pow*100:.1f}%",
+                f"avg Pass={avg_pass*100:.1f}%, avg pass^k (p̂^k)={avg_pow*100:.1f}%",
             ))
 
         pairs = sorted({(t, tk) for (t, tk, _) in summary})
@@ -748,9 +835,16 @@ def compute_overall_score(
             if not (off and on):
                 continue
             ab_pairs_evaluated += 1
+            net_pass_deltas.append(on["pass_rate"] - off["pass_rate"])
             if on["pass_rate"] < off["pass_rate"]:
+                regressed_cells.append(f"{tier}/{task} ({off['pass_rate']*100:.0f}% -> {on['pass_rate']*100:.0f}%)")
                 ab_ratios.append(0.0)
                 continue
+            if on["passes"] == 0:
+                # Both 0% pass: faster failure must not earn efficiency lift points
+                ab_ratios.append(0.0)
+                continue
+
             rel_lift = max(0.0, on["pass_rate"] - off["pass_rate"])
             if rel_lift > 0:
                 any_rel_lift = True
@@ -776,19 +870,19 @@ def compute_overall_score(
                 _gain(t_old, t_new),
                 _gain(o_old, o_new),
             ])
-            if rel_lift <= 0 and eff_avg <= 0:
+            # Continuous mapping with 5% noise deadzone (eliminates 0.0 -> 0.40 cliff at eff_avg = 0+)
+            if eff_avg < EFF_NOISE_DEADZONE:
                 eff_ratio = 0.0
-            elif eff_avg <= 0:
-                eff_ratio = max(0.0, 0.4 + eff_avg)
-            elif eff_avg >= 0.40:
+            elif eff_avg >= EFF_FULL_GAIN:
                 eff_ratio = 1.0
             else:
-                eff_ratio = 0.4 + (eff_avg / 0.40) * 0.6
+                eff_ratio = (eff_avg - EFF_NOISE_DEADZONE) / (EFF_FULL_GAIN - EFF_NOISE_DEADZONE)
 
             ab_ratios.append(max(rel_ratio, eff_ratio) if rel_lift > 0 else eff_ratio)
 
         if ab_ratios:
-            l3b = statistics.mean(ab_ratios) * 2.5
+            avg_ab_ratio = statistics.mean(ab_ratios)
+            l3b = avg_ab_ratio * 2.5
             earned += l3b
             max_pts += 2.5
             breakdown.append((
@@ -806,21 +900,26 @@ def compute_overall_score(
     else:
         evidence_level = "E0"
 
-    cap_zero_lift = (ab_pairs_evaluated > 0) and (not any_rel_lift) and (l3b == 0.0)
+    net_pass_lift = statistics.mean(net_pass_deltas) if net_pass_deltas else 0.0
+    cap_pass_regression = bool(regressed_cells) and (net_pass_lift <= 0.0)
+    cap_zero_lift = (ab_pairs_evaluated > 0) and (not any_rel_lift) and (avg_ab_ratio < 0.10)
     score_10 = round((earned / max_pts) * 10.0, 1) if max_pts > 0 else 0.0
     grade = _grade_from_10(
         score_10,
         security_red_flag=security_red_flag,
         evidence_level=evidence_level,
         cap_zero_lift=cap_zero_lift,
+        cap_pass_regression=cap_pass_regression,
     )
 
     if security_red_flag:
         verdict = "Blocked by security finding (hardcoded secret detected); fix immediately before publishing."
     elif evidence_level in {"E0", "E1"}:
         verdict = f"Static/Trigger checks only ({evidence_level}); runtime behavioral lift is not yet verified."
+    elif cap_pass_regression:
+        verdict = "Pass-rate regression detected with Skill On and no net reliability lift; revise or rollback before use."
     elif cap_zero_lift:
-        verdict = "Over-engineered / Context Bloat: zero reliability gain and net cost/latency regression vs. baseline."
+        verdict = "Over-engineered / Context Bloat: negligible runtime gain (<10% A/B impact) and zero reliability lift."
     elif score_10 >= 9.0:
         verdict = "Production-ready: high reliability and clear measurable gain over baseline."
     elif score_10 >= 8.0:
@@ -839,41 +938,104 @@ def compute_overall_score(
         "normalized": max_pts < 10.0 and max_pts > 0,
         "verdict": verdict,
         "breakdown": breakdown,
+        "regressed_cells": regressed_cells,
+        "cap_zero_lift": cap_zero_lift,
+        "cap_pass_regression": cap_pass_regression,
+        "avg_ab_ratio": round(avg_ab_ratio, 4),
     }
 
 
-def _find_tier_save_pairs(summary: Dict[Tuple[str, str, str], Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Find tasks where a lightweight/mid tier with Skill On matches or beats Frontier Off."""
+def _find_tier_save_pairs(
+    summary: Dict[Tuple[str, str, str], Dict[str, Any]],
+    tier_order: Optional[List[str]] = None,
+) -> List[Dict[str, Any]]:
+    """Find tasks where a lower-tier model with Skill On matches or beats a higher-tier Off."""
+    custom_order = (
+        {t.strip().lower(): i for i, t in enumerate(tier_order) if t.strip()}
+        if tier_order
+        else None
+    )
     tasks = sorted({tk for (_, tk, _) in summary})
     results: List[Dict[str, Any]] = []
     for task in tasks:
-        frontiers = [
-            (tier, s) for (tier, tk, cond), s in summary.items()
-            if tk == task and cond == "Off" and any(k in tier.lower() for k in FRONTIER_TIERS)
+        off_candidates = [
+            (tier, r, s)
+            for (tier, tk, cond), s in summary.items()
+            if tk == task and cond == "Off"
+            for r in [_tier_rank(tier, custom_order)]
+            if r is not None
         ]
-        lights = [
-            (tier, s) for (tier, tk, cond), s in summary.items()
-            if tk == task and cond == "On" and any(k in tier.lower() for k in LIGHTWEIGHT_TIERS)
+        on_candidates = [
+            (tier, r, s)
+            for (tier, tk, cond), s in summary.items()
+            if tk == task and cond == "On"
+            for r in [_tier_rank(tier, custom_order)]
+            if r is not None
         ]
-        for f_tier, f_s in frontiers:
-            for l_tier, l_s in lights:
-                if l_s["pass_rate"] > 0 and l_s["pass_rate"] >= f_s["pass_rate"]:
-                    f_etps = f_s["etps"] if f_s["etps"] is not None else f_s["tot_med"]
+        for h_tier, h_rank, h_s in off_candidates:
+            for l_tier, l_rank, l_s in on_candidates:
+                if l_rank >= h_rank:
+                    continue
+                if l_s["pass_rate"] > 0 and l_s["pass_rate"] >= h_s["pass_rate"]:
+                    h_etps = h_s["etps"] if h_s["etps"] is not None else h_s["tot_med"]
                     l_etps = l_s["etps"] if l_s["etps"] is not None else l_s["tot_med"]
-                    speedup = (f_s["dur_med"] / l_s["dur_med"]) if l_s["dur_med"] > 0 else 0.0
-                    stretch = (f_etps / l_etps) if l_etps > 0 else 0.0
+                    speedup = (h_s["dur_med"] / l_s["dur_med"]) if l_s["dur_med"] > 0 else 0.0
+                    stretch = (h_etps / l_etps) if l_etps > 0 else 0.0
                     results.append({
                         "task": task,
-                        "frontier_off": f_tier,
+                        "frontier_off": h_tier,
                         "light_on": l_tier,
-                        "frontier_pass": f_s["pass_rate"],
+                        "h_rank": h_rank,
+                        "l_rank": l_rank,
+                        "frontier_pass": h_s["pass_rate"],
                         "light_pass": l_s["pass_rate"],
                         "speedup": speedup,
-                        "etps_delta": _pct_delta(l_etps, f_etps),
-                        "out_delta": _pct_delta(l_s["out_med"], f_s["out_med"]),
+                        "etps_delta": _pct_delta(l_etps, h_etps),
+                        "out_delta": _pct_delta(l_s["out_med"], h_s["out_med"]),
                         "stretch": stretch,
                     })
+    results.sort(key=lambda r: (r["task"], -r["h_rank"], r["l_rank"], r["frontier_off"], r["light_on"]))
     return results
+
+
+def _file_sha256(path_str: str) -> str:
+    if not path_str:
+        return "-"
+    p = Path(path_str)
+    if p.is_dir():
+        p = p / "SKILL.md"
+    if not p.is_file():
+        return "-"
+    digest = hashlib.sha256()
+    with p.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _extract_csv_provenance(csv_path: Path) -> Dict[str, Any]:
+    actual_models: Set[str] = set()
+    harnesses: Set[str] = set()
+    models_by_cell: Dict[Tuple[str, str, str], Set[str]] = defaultdict(set)
+    harnesses_by_cell: Dict[Tuple[str, str, str], Set[str]] = defaultdict(set)
+    for row in csv.DictReader(io.StringIO(_read_text_safe(csv_path))):
+        tier = (row.get("Tier") or row.get("Model") or "").strip()
+        task = (row.get("Task") or "").strip()
+        cond = (row.get("Condition") or "").strip()
+        model = (row.get("ActualModel") or "").strip()
+        harness = (row.get("Harness") or "").strip()
+        if model:
+            actual_models.add(model)
+            models_by_cell[(tier, task, cond)].add(model)
+        if harness:
+            harnesses.add(harness)
+            harnesses_by_cell[(tier, task, cond)].add(harness)
+    return {
+        "actual_models": sorted(actual_models),
+        "harnesses": sorted(harnesses),
+        "models_by_cell": models_by_cell,
+        "harnesses_by_cell": harnesses_by_cell,
+    }
 
 
 def _append_history_tsv(
@@ -882,13 +1044,34 @@ def _append_history_tsv(
     gate_status: str,
     skill_bytes: Optional[int],
     note: str,
+    actual_models: str = "-",
+    harness: str = "-",
+    skill_sha256: str = "-",
 ) -> None:
-    header = ["timestamp", "score_10", "grade", "evidence_level", "gate_status", "skill_bytes", "note"]
-    exists = tsv_path.is_file()
+    header = [
+        "timestamp", "score_10", "grade", "evidence_level", "gate_status",
+        "skill_bytes", "actual_models", "harness", "skill_sha256", "note",
+    ]
+    legacy_header = ["timestamp", "score_10", "grade", "evidence_level", "gate_status", "skill_bytes", "note"]
+    exists = tsv_path.is_file() and tsv_path.stat().st_size > 0
     tsv_path.parent.mkdir(parents=True, exist_ok=True)
+
+    if exists:
+        raw_text = _read_text_safe(tsv_path)
+        existing_rows = list(csv.reader(io.StringIO(raw_text), delimiter="\t"))
+        if existing_rows and existing_rows[0] == legacy_header:
+            migrated = [header]
+            for r in existing_rows[1:]:
+                if len(r) == len(legacy_header):
+                    migrated.append(r[:6] + ["-", "-", "-"] + [r[6]])
+                elif r:
+                    migrated.append(r)
+            with tsv_path.open("w", newline="", encoding="utf-8") as f:
+                csv.writer(f, delimiter="\t").writerows(migrated)
+
     with tsv_path.open("a", newline="", encoding="utf-8") as f:
         writer = csv.writer(f, delimiter="\t")
-        if not exists or tsv_path.stat().st_size == 0:
+        if not exists:
             writer.writerow(header)
         writer.writerow([
             datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -897,6 +1080,9 @@ def _append_history_tsv(
             score["evidence_level"],
             gate_status,
             str(skill_bytes) if skill_bytes is not None else "-",
+            actual_models or "-",
+            harness or "-",
+            skill_sha256 or "-",
             note,
         ])
 
@@ -1005,6 +1191,10 @@ def cmd_report(args: argparse.Namespace) -> int:
     lint_data = json.loads(_read_text_safe(Path(args.lint_json))) if args.lint_json else None
     trigger_data = json.loads(_read_text_safe(Path(args.trigger_json))) if args.trigger_json else None
     summary = _summarize_csv(csv_path) if csv_path else None
+    cur_prov = _extract_csv_provenance(csv_path) if csv_path else {
+        "actual_models": [], "harnesses": [], "models_by_cell": {}, "harnesses_by_cell": {}
+    }
+    candidate_sha = _file_sha256((args.skill_md or args.candidate_skill or "").strip())
 
     score = compute_overall_score(summary, lint_data, trigger_data)
     norm_note = f" (normalized from {score['earned']:.2f}/{score['max_pts']:.2f} tested pts)" if score["normalized"] else ""
@@ -1018,6 +1208,15 @@ def cmd_report(args: argparse.Namespace) -> int:
         f"- **Evidence Level**: `{score['evidence_level']}`",
         f"- **Summary**: {score['verdict']}",
     ]
+    prov_parts: List[str] = []
+    if cur_prov["actual_models"]:
+        prov_parts.append(f"models=`{', '.join(cur_prov['actual_models'])}`")
+    if cur_prov["harnesses"]:
+        prov_parts.append(f"harness=`{', '.join(cur_prov['harnesses'])}`")
+    if candidate_sha != "-":
+        prov_parts.append(f"skill_sha256=`{candidate_sha[:12]}...`")
+    if prov_parts:
+        lines.append(f"- **Provenance**: {' | '.join(prov_parts)}")
 
     if lint_data and summary:
         est_ctx = (lint_data.get("info") or {}).get("est_tokens")
@@ -1065,7 +1264,7 @@ def cmd_report(args: argparse.Namespace) -> int:
             "",
             "## 1. Per-Condition Metrics (Median with Min-Max)",
             "",
-            "| Tier | Task | Cond | Pass (c/k) | pass@k | pass^k | Total Tokens (Uncached+Out) | Output Tokens | Wall Time | Tool Calls | ETPS (Tokens/Success) |",
+            "| Tier | Task | Cond | Pass (c/k) | pass@k | pass^k (p̂^k) | Total Tokens (Uncached+Out) | Output Tokens | Wall Time | Tool Calls | ETPS (Tokens/Success) |",
             "| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
         ])
         for tier, task in tiers_tasks:
@@ -1079,6 +1278,8 @@ def cmd_report(args: argparse.Namespace) -> int:
                     f"| {s['pass_at_k']*100:.0f}% | {s['pass_pow_k']*100:.0f}% "
                     f"| {s['tot_str']} | {s['out_str']} | {s['dur_str']} | {s['tools_str']} | {etps_str} |"
                 )
+        lines.append("")
+        lines.append("_Note: `pass^k (p̂^k)` uses the plug-in estimator `(c/k)^k` (e.g., 2/3 -> 30%), unlike τ-bench's combinatorial `C(c,k)/C(n,k)`._")
 
         lines.extend([
             "",
@@ -1088,12 +1289,20 @@ def cmd_report(args: argparse.Namespace) -> int:
             "| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |",
         ])
         diag_notes: List[str] = []
+        pass_diffs: List[float] = []
+        tok_diffs: List[float] = []
+        dur_diffs: List[float] = []
 
         for tier, task in tiers_tasks:
             off = summary.get((tier, task, "Off"))
             on = summary.get((tier, task, "On"))
             if not (off and on):
                 continue
+            pass_diffs.append((on["pass_rate"] - off["pass_rate"]) * 100.0)
+            use_pass_only = (off["pass_tot_med"] is not None) and (on["pass_tot_med"] is not None)
+            tok_diffs.append((on["pass_tot_med"] - off["pass_tot_med"]) if use_pass_only else (on["tot_med"] - off["tot_med"]))
+            dur_diffs.append((on["pass_dur_med"] - off["pass_dur_med"]) if use_pass_only else (on["dur_med"] - off["dur_med"]))
+
             pass_tok_delta = _pct_delta(on["pass_tot_med"], off["pass_tot_med"])
             if off["etps"] is not None and on["etps"] is not None and on["etps"] > 0:
                 stretch_str = f"{off['etps'] / on['etps']:.1f}x"
@@ -1103,13 +1312,29 @@ def cmd_report(args: argparse.Namespace) -> int:
                 stretch_str = "N/A"
 
             note = ""
-            if off["pass_rate"] < 1.0 and on["pass_rate"] == 1.0:
-                note = "Reliability lift (Off had retry waste; Pass-Only & ETPS show true quota savings)"
-            if off["pass_rate"] == 1.0 and on["pass_rate"] == 1.0:
+            if off["pass_rate"] == 0.0 and on["pass_rate"] == 0.0:
+                note = "Task Validity Alert (0% -> 0%)"
+                diag_notes.append(
+                    f"- [WARN] Task Validity Alert: `{tier}/{task}` has 0% pass in both arms (check task prompt, verifier, or environment)."
+                )
+            elif on["pass_rate"] < off["pass_rate"]:
+                note = "Pass Rate regressed"
+                diag_notes.append(
+                    f"- [WARN] `{tier}/{task}` Pass Rate regressed with Skill On ({off['pass_rate']*100:.0f}% -> {on['pass_rate']*100:.0f}%)."
+                )
+            elif off["pass_rate"] == 1.0 and on["pass_rate"] == 1.0:
+                note = "Regression-Only Cell (100% -> 100%)"
                 t_chg = abs(on["tot_med"] - off["tot_med"]) / off["tot_med"] if off["tot_med"] > 0 else 0.0
                 d_chg = abs(on["dur_med"] - off["dur_med"]) / off["dur_med"] if off["dur_med"] > 0 else 0.0
                 if t_chg < 0.05 and d_chg < 0.05:
-                    diag_notes.append(f"- [INFO] `{tier}/{task}` appears non-discriminating (100% -> 100% with <5% token/time delta).")
+                    diag_notes.append(
+                        f"- [INFO] `{tier}/{task}` is a Regression-Only Cell (100% -> 100% with <5% token/time delta; non-discriminating for capability)."
+                    )
+            elif off["pass_rate"] < 1.0 and on["pass_rate"] == 1.0:
+                note = "Reliability lift (Off had retry waste; Pass-Only & ETPS show true quota savings)"
+            elif on["pass_rate"] > off["pass_rate"]:
+                note = "Partial reliability lift"
+
             if min(off["k"], on["k"]) < 5 and (0.0 < off["pass_rate"] < 1.0 or 0.0 < on["pass_rate"] < 1.0):
                 diag_notes.append(f"- [WARN] `{tier}/{task}` has small sample size (k={min(off['k'], on['k'])}) with partial pass rate; increase to k=5-10 for statistical power.")
 
@@ -1124,11 +1349,28 @@ def cmd_report(args: argparse.Namespace) -> int:
                 f"| {_pct_delta(on['dur_med'], off['dur_med'])} | {note} |"
             )
 
-        tier_save_rows = _find_tier_save_pairs(summary)
+        if len(pass_diffs) >= 2:
+            p_ci = _paired_diff_ci(pass_diffs)
+            t_ci = _paired_diff_ci(tok_diffs)
+            d_ci = _paired_diff_ci(dur_diffs)
+            if p_ci and t_ci and d_ci:
+                lines.extend([
+                    "",
+                    f"### Paired Difference Summary (Miller, 2024 — n={int(p_ci['n'])} cells, 95% t-CI)",
+                    "",
+                    "| Metric (On - Off) | Mean Delta | 95% CI |",
+                    "| :--- | :---: | :---: |",
+                    f"| Pass Rate (pp) | {p_ci['mean']:+.1f} pp | [{p_ci['ci_low']:+.1f}, {p_ci['ci_high']:+.1f}] pp |",
+                    f"| Tokens/Run (Pass-Only fallback Total) | {t_ci['mean']:+,.0f} | [{t_ci['ci_low']:+,.0f}, {t_ci['ci_high']:+,.0f}] |",
+                    f"| Wall Time (s) | {d_ci['mean']:+.1f}s | [{d_ci['ci_low']:+.1f}s, {d_ci['ci_high']:+.1f}s] |",
+                ])
+
+        tier_order_list = [t.strip() for t in args.tier_order.split(",") if t.strip()] if args.tier_order else None
+        tier_save_rows = _find_tier_save_pairs(summary, tier_order=tier_order_list)
         if tier_save_rows:
             lines.extend([
                 "",
-                "## 2b. Model Downgrade Savings (Frontier Off -> Lightweight On)",
+                "## 2b. Model Downgrade Savings (Higher-Tier Off -> Lower-Tier On)",
                 "",
                 "| Task | Model Shift (Off -> On) | Pass Rate Parity | Speedup | ETPS Token Delta | Output Token Savings | Token Stretch |",
                 "| :--- | :--- | :---: | :---: | :---: | :---: | :---: |",
@@ -1157,10 +1399,17 @@ def cmd_report(args: argparse.Namespace) -> int:
         if args.baseline:
             base_path = Path(args.baseline).resolve()
             base = _summarize_csv(base_path)
+            base_prov = _extract_csv_provenance(base_path)
             lines.extend(["", f"## 3. Ratchet Regression Gate vs `{base_path.name}`", ""])
             gate_msgs: List[str] = []
             baseline_pass_improved = False
             baseline_tok_improved = False
+
+            if base_prov["harnesses"] and cur_prov["harnesses"] and base_prov["harnesses"] != cur_prov["harnesses"]:
+                gate_msgs.append(
+                    f"- [WARN] Provenance Drift (Harness): baseline={','.join(base_prov['harnesses'])} "
+                    f"vs current={','.join(cur_prov['harnesses'])} (harness changed; results may not be strictly comparable)."
+                )
 
             for (tier, task, cond), cur in sorted(summary.items()):
                 if cond != "On":
@@ -1168,34 +1417,69 @@ def cmd_report(args: argparse.Namespace) -> int:
                 prev = base.get((tier, task, cond))
                 if not prev:
                     continue
-                tok_delta = _pct_delta(cur["tot_med"], prev["tot_med"])
+
+                b_models = sorted(base_prov["models_by_cell"].get((tier, task, cond), set()))
+                c_models = sorted(cur_prov["models_by_cell"].get((tier, task, cond), set()))
+                if b_models and c_models and b_models != c_models:
+                    gate_msgs.append(
+                        f"- [WARN] Provenance Drift (ActualModel): `{tier}/{task}` baseline={','.join(b_models)} "
+                        f"vs current={','.join(c_models)} (base model changed; comparison may reflect model drift)."
+                    )
+
+                prev_etps = prev["etps"]
+                cur_etps = cur["etps"]
                 if cur["pass_rate"] > prev["pass_rate"]:
                     baseline_pass_improved = True
-                if prev["tot_med"] > 0 and (prev["tot_med"] - cur["tot_med"]) / prev["tot_med"] >= 0.05:
+                if prev_etps is None and cur_etps is not None:
                     baseline_tok_improved = True
+                elif prev_etps is not None and cur_etps is not None and prev_etps > 0:
+                    if (prev_etps - cur_etps) / prev_etps >= 0.05:
+                        baseline_tok_improved = True
+                elif prev_etps is None and cur_etps is None and prev["tot_med"] > 0:
+                    if (prev["tot_med"] - cur["tot_med"]) / prev["tot_med"] >= 0.05:
+                        baseline_tok_improved = True
 
                 if cur["pass_rate"] < prev["pass_rate"]:
                     gate_failed = True
                     gate_msgs.append(
                         f"- [FAIL] `{tier}/{task}` Pass Rate regressed: {prev['pass_rate']*100:.0f}% -> {cur['pass_rate']*100:.0f}%"
                     )
-                elif prev["tot_med"] > 0 and (cur["tot_med"] - prev["tot_med"]) / prev["tot_med"] > args.max_token_regression:
-                    gate_failed = True
+                elif prev_etps is None and cur_etps is not None:
                     gate_msgs.append(
-                        f"- [FAIL] `{tier}/{task}` Total Tokens regressed beyond {args.max_token_regression*100:.0f}%: "
-                        f"{prev['tot_med']:.0f} -> {cur['tot_med']:.0f} ({tok_delta})"
+                        f"- [PASS] `{tier}/{task}` Pass Rate {prev['pass_rate']*100:.0f}% -> {cur['pass_rate']*100:.0f}%, "
+                        f"ETPS Unlocked (Inf -> {cur_etps:,.0f})"
                     )
+                elif prev_etps is not None and cur_etps is not None and prev_etps > 0:
+                    etps_delta = _pct_delta(cur_etps, prev_etps)
+                    if (cur_etps - prev_etps) / prev_etps > args.max_token_regression:
+                        gate_failed = True
+                        gate_msgs.append(
+                            f"- [FAIL] `{tier}/{task}` ETPS regressed beyond {args.max_token_regression*100:.0f}%: "
+                            f"{prev_etps:,.0f} -> {cur_etps:,.0f} ({etps_delta})"
+                        )
+                    else:
+                        gate_msgs.append(
+                            f"- [PASS] `{tier}/{task}` Pass Rate {cur['pass_rate']*100:.0f}%, ETPS {etps_delta}"
+                        )
                 else:
-                    gate_msgs.append(
-                        f"- [PASS] `{tier}/{task}` Pass Rate {cur['pass_rate']*100:.0f}%, Tokens {tok_delta}"
-                    )
+                    tok_delta = _pct_delta(cur["tot_med"], prev["tot_med"])
+                    if prev["tot_med"] > 0 and (cur["tot_med"] - prev["tot_med"]) / prev["tot_med"] > args.max_token_regression:
+                        gate_failed = True
+                        gate_msgs.append(
+                            f"- [FAIL] `{tier}/{task}` Total Tokens (0 pass) regressed beyond {args.max_token_regression*100:.0f}%: "
+                            f"{prev['tot_med']:.0f} -> {cur['tot_med']:.0f} ({tok_delta})"
+                        )
+                    else:
+                        gate_msgs.append(
+                            f"- [PASS] `{tier}/{task}` Pass Rate {cur['pass_rate']*100:.0f}%, Total Tokens {tok_delta}"
+                        )
 
             if old_bytes is not None and new_bytes is not None and old_bytes > 0:
                 growth = (new_bytes - old_bytes) / old_bytes
                 if (not baseline_pass_improved) and (not baseline_tok_improved) and new_bytes > old_bytes:
                     gate_failed = True
                     gate_msgs.append(
-                        f"- [FAIL] Size Ratchet (Tie-Goes-To-Shorter): SKILL.md grew {old_bytes} -> {new_bytes} bytes (+{growth*100:.1f}%) with no pass-rate or >=5% token win."
+                        f"- [FAIL] Size Ratchet (Tie-Goes-To-Shorter): SKILL.md grew {old_bytes} -> {new_bytes} bytes (+{growth*100:.1f}%) with no pass-rate or >=5% ETPS win."
                     )
                 elif (not baseline_pass_improved) and growth > args.max_skill_growth:
                     gate_failed = True
@@ -1218,6 +1502,9 @@ def cmd_report(args: argparse.Namespace) -> int:
             gate_status,
             new_bytes,
             csv_path.name if csv_path else "static-only",
+            actual_models=",".join(cur_prov["actual_models"]) or "-",
+            harness=",".join(cur_prov["harnesses"]) or "-",
+            skill_sha256=candidate_sha,
         )
 
     md = "\n".join(lines) + "\n"
@@ -1270,6 +1557,7 @@ def main() -> int:
     p_rep.add_argument("--candidate-skill", default="", help="Optional candidate SKILL.md or dir for Size Ratchet")
     p_rep.add_argument("--max-skill-growth", type=float, default=0.10, help="Max SKILL.md byte growth without Pass Rate lift (default: 0.10)")
     p_rep.add_argument("--history-tsv", default="", help="Optional history.tsv path to append run record")
+    p_rep.add_argument("--tier-order", default="", help="Optional comma-separated tier order from lowest to highest capability (e.g. haiku,sonnet,opus)")
     p_rep.add_argument("--badge-json", default="", help="Optional output path for zero-backend static Shields.io Endpoint JSON")
     p_rep.add_argument("--publish", action="store_true", help="Publish immutable report to a self-hosted Worker (SKILL_EVAL_PUBLISH_URL + SKILL_EVAL_PUBLISH_SECRET)")
     p_rep.add_argument("--publish-url", default="", help="Optional Worker base URL override (defaults to SKILL_EVAL_PUBLISH_URL)")

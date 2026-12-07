@@ -1,4 +1,4 @@
-# Skill 評測方法論與文獻參考（v2.0）
+# Skill 評測方法論與文獻參考（v2.1）
 
 > 📍 **評測導覽**
 >
@@ -16,8 +16,8 @@
 
 | 階段 | 對應指令 | 驗證內容 |
 | :---: | :--- | :--- |
-| **E0** | `validate_skill.py`（不花 Token） | **履歷格式體檢**：確認文件格式正確、有無失效連結或危險指令，並進行輕量級跨工具描述長度／UTF-16 門檻檢查（比照 Agent Skills 規格與 [NVIDIA SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator) 公開門檻）。 |
-| **E1** | `score-triggers` | **點名測驗**：把電腦中其他 Skill 設為干擾項，測試 AI 該用時叫不叫得出來、不該用時會不會誤觸（計算 `F1` 分數）。 |
+| **E0** | `validate_skill.py`（不花 Token） | **履歷格式體檢**：確認文件格式正確、有無失效連結或危險指令，採用混合中英文 `est_tokens` 估算、受 `SkillReducer` 啟發的核心規則密度 `[HINT]`、選用 `--manifest` 預檢，以及輕量級跨工具描述長度／UTF-16 門檻檢查（比照 Agent Skills 規格與 [NVIDIA SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator) 公開門檻）。 |
+| **E1** | `score-triggers` | **點名測驗**：透過濾除停用詞的 **TF-IDF 餘弦相似度**（`build-triggers`）挑選電腦中最相近的其他 Skill 設為干擾項，測試 AI 該用時叫不叫得出來、不該用時會不會誤觸（計算 `F1` 分數）。 |
 | **E2** | 隔離式 A/B 實測 | **上機實戰考**：讓 AI 分別在未啟用 Skill（Off）與啟用 Skill（On）下執行相同可驗證的 Workflow 任務，直接比較通過率、速度與 Token 消耗。 |
 | **E3** | 正式環境實際執行 | **真實環境驗收**：在真實工作環境操作外部系統或檔案後，由人工確認安全性與結果是否正確。 |
 
@@ -42,13 +42,13 @@
 | **旗艦／推理** | 複雜整合任務 | `pro` | 評估 Skill 能否幫高階模型簡化流程，減少推理時間與輸出字數。 |
 | **指定模型** | 固定版本對照 | `inherit` | 沿用目前介面選定的模型，在相同條件下做修改前後對比或回歸測試。 |
 
-在跨模型實測中，最值得關注的省額度指標就是**輕量模型替代效果（小模型＋Skill 取代大模型）**：
+在跨模型實測中，最值得關注的省額度指標就是**輕量模型替代效果（高階 Off → 低階 On）**：
 
 > [!TIP]
-> **🔧 Know-how｜什麼是「輕量模型替代效果」（小模型＋Skill 取代大模型）？**
+> **🔧 Know-how｜什麼是「輕量模型替代效果」（高階 Off → 低階 On）？**
 >
-> - **情境**：日常任務原本都要開旗艦模型（`pro`）才做對，既慢又很快把高階額度燒光。
-> - **做法**：在 **E2 階段**把「輕量模型 `flash_lite`＋開 Skill（On）」拿去跟「旗艦模型 `pro`＋關 Skill（Off）」直接比對；只要小模型通過率追平或超過大模型，系統就自動算出**變快幾倍**與**省了幾 % Token**。
+> - **情境**：日常任務原本都要開旗艦模型（如 `pro`、`opus`、`gpt-5`）或中階模型（`sonnet`、`flash`）才做對，既慢又很快把高階額度燒光。
+> - **做法**：在 **E2 階段**透過三層通用能力階級（`Lightweight < Balanced < Frontier`，亦可用 `--tier-order` 自訂順序）將較低階模型（On）與較高階模型（Off）直接比對；只要低階模型通過率追平或超過高階模型，系統就自動算出**變快幾倍**與**省了幾 % Token**。
 > - **為什麼**：好比老手把步驟寫成清楚的 SOP 給新人照著做——小模型不需要靠自己「硬想」，照著明確步驟也能一次做對。
 > - **沒做會怎樣**：不管任務簡不簡單都繼續叫旗艦模型硬算，每次對話都花幾倍時間跟輸出 Token，高階額度很快就見底。
 
@@ -85,7 +85,7 @@ E2 隔離實測流程（Off vs. On 跨模型對照）
 > [!NOTE]
 > **📖 名詞｜`pass@k` 與 `pass^k`（唸作 pass power k）**
 >
-> - **定義**：**`pass@k`** 源自 OpenAI 寫程式評測（[Chen et al., 2021](https://arxiv.org/abs/2107.03374)），代表重複嘗試 `k` 次內「只要成功 1 次」的機率（看能力上限）；**`pass^k`** 源自 [*τ-bench*](https://arxiv.org/abs/2406.12045) 客服 Agent 評測，代表「連續 `k` 次每一次都成功」的機率（`p̂^k`，看穩定度）。
+> - **定義**：**`pass@k`** 源自 OpenAI 寫程式評測（[Chen et al., 2021](https://arxiv.org/abs/2107.03374)），代表重複嘗試 `k` 次內「只要成功 1 次」的機率（看能力上限）；**`pass^k`** 源自 [*τ-bench*](https://arxiv.org/abs/2406.12045) 客服 Agent 評測，代表「連續 `k` 次每一次都成功」的機率（看穩定度）。注意 `skill-eval` 採用插件估計量 **`p̂^k = (c/k)^k`**（例如 3 次過 2 次顯示 `30%`），與 τ-bench 組合式 `C(c,k)/C(n,k)` 口徑不同。
 > - **簡單例子**：某任務單次成功率只有 `50%`，連跑 3 次「至少對 1 次（`pass@3`）」高達 `87.5%`，但「連對 3 次（`pass^3`）」只剩 `12.5%`——真要交給 AI 自動執行，不能只看 `pass@3`，要看 `pass^3`。
 
 ### ② Hake 正規化增益（`g`）
@@ -131,7 +131,8 @@ $$
 ### ⑤ 額度放大倍數（Quota Stretch）與回本倍數（Payback）
 
 - **Quota Stretch**：`ETPS_Off / ETPS_On`。例如 `2.0x` 代表同樣一筆 Token 額度，開啟 Skill 後可完成的成功任務數變成兩倍；若原本 `Off` 全敗但 `On` 成功通關，則標示為 **`Unlocked (0->Pass)`**。
-- **Skill Context Payback**：每次執行省下的中位數 Token，除以讀入 `SKILL.md` 先多花的 Token（例如先花 `1,000` Tokens、每次淨省 `18,000` Tokens，即 **`18.0x` 回本**）。
+- **Skill Context Payback**：每次執行省下的中位數 Token，除以讀入 `SKILL.md` 先多花的 Token（`est_tokens` 採中英文混合估算：CJK 約 `1.5 tok/字`、ASCII 約 `0.25 tok/字`）。
+- **逐題配對差異 95% 信賴區間（[Miller, 2024](https://arxiv.org/abs/2411.00640)）與效度警訊二分法**：當有 `>= 2` 組 A/B 配對時，Section 2 會加列 `On - Off` 配對差異平均與 95% Student-t 信賴區間，並將 **`0% -> 0%`** 標記為 `[WARN] Task Validity Alert`（提示檢查題目／驗證器／環境），與 **`100% -> 100%`** 的 **`Regression-Only Cell`** 明確區分。
 
 > [!NOTE]
 > **📖 名詞｜`Unlocked (0->Pass)` 與 `Payback`（回本倍數）**
@@ -157,15 +158,14 @@ $$
 
 對於每一組同時有 `Off` 與 `On` 結果的 `(Tier, Task)` 配對，先計算單格比例 `r ∈ [0, 1]`：
 
-1. **通過率退步直接歸零**：若 `Pass_On < Pass_Off`，該格直接記 `r = 0`。
+1. **通過率退步或 On 零通過直接歸零**：若 `Pass_On < Pass_Off` 或 `Passes_On == 0`，該格直接記 `r = 0`（失敗得更快不應拿效率分）。
 2. **可靠度增益比例（`rel_ratio`）**：`rel_lift = max(0, Pass_On - Pass_Off)`；若 `rel_lift > 0`，則 `rel_ratio = min(1.0, 0.5 + rel_lift)`，否則為 `0`。
 3. **效率增益比例（`eff_ratio`）**：
    - 當 `Off` 與 `On` 皆有成功樣本時，優先使用 **Pass-Only 中位數**；否則退回全部樣本中位數。
    - 分別計算**執行時間（Wall Time）**、**總 Token（Uncached + Output）**與**輸出 Token（Output Tokens）**三項節省率：`gain(old, new) = clamp((old - new) / old, -0.5, 1.0)`。
-   - 取三項平均值 `eff_avg`：
-     - 若 `rel_lift <= 0` 且 `eff_avg <= 0`：`eff_ratio = 0`。
-     - 若 `eff_avg <= 0`（但有通過率提升）：`eff_ratio = max(0, 0.4 + eff_avg)`。
-     - 若 `0 < eff_avg < 0.40`：`eff_ratio = 0.4 + (eff_avg / 0.40) × 0.6`。
+   - 取三項平均值 `eff_avg`，並套用連續 5% 雜訊死區曲線：
+     - 若 `eff_avg < 0.05`：`eff_ratio = 0.0`（濾除試驗間隨機雜訊）。
+     - 若 `0.05 <= eff_avg < 0.40`：`eff_ratio = (eff_avg - 0.05) / 0.35`。
      - 若 `eff_avg >= 0.40`：`eff_ratio = 1.0`。
 4. **單格與總分加總**：若 `rel_lift > 0` 取 `r = max(rel_ratio, eff_ratio)`，否則取 `r = eff_ratio`；所有配對取平均後 `× 2.5` 即為 Layer 3b 得分。
 
@@ -181,13 +181,13 @@ $$
 | **D** | `6.0 – 6.9` | **需大幅修正**：不建議直接安裝；也是偵測到明文金鑰／密碼時的強制等第上限。 |
 | **F** | `< 6.0` | **不及格**：格式錯誤、任務失敗率高，或啟用後對比基線反而退步。 |
 
-為了防止只靠文件格式灌水拿高分，系統還設有**實測無提升時的等第上限（最高鎖定在 `C`）**：
+為了防止只靠文件格式灌水或隱性退步拿高分，系統還設有**實測無顯著提升（`avg_ab_ratio < 0.10` 且無可靠度提升）或通過率實質倒退（任一格退步且整體無淨正增益）時的等第上限（最高鎖定在 `C`）**：
 
 > [!TIP]
-> **🔧 Know-how｜為什麼實測無提升時，等第最高鎖定在 `C`？**
+> **🔧 Know-how｜為什麼實測無提升或通過率倒退時，等第最高鎖定在 `C`？**
 >
-> - **情境**：一份 `SKILL.md` 格式無可挑剔、觸發測試也 100% 準確，但進到 **E2 實戰**卻發現對任務完全沒幫助——既沒提高通過率、也沒省 Token 或時間（`Layer 3b == 0.0`）。
-> - **做法**：無論前面靜態分數多高，系統強制把這份 Skill 的總等第封頂在 **`C`**。
+> - **情境**：一份 `SKILL.md` 格式無可挑剔、觸發測試也 100% 準確，但進到 **E2 實戰**卻對任務幾無幫助（`avg_ab_ratio < 0.10` 且無通過率提升），甚至出現單格通過率倒退且整體無淨正增益。
+> - **做法**：無論前面靜態分數多高，系統強制把這份 Skill 的總等第封頂在 **`C`**（`capped: zero/negligible runtime lift` 或 `capped: pass-rate regression`）。
 > - **為什麼**：就像一張排版滿分的說明書，實際照著做卻對工作毫無幫助，不該給它 `A` 或 `B` 級推薦。
 > - **沒做會怎樣**：作者會被靜態高分誤導，留下許多「看起來很專業、實際上每次載入都在白白佔用上下文」的無效 Skill。
 
@@ -203,7 +203,7 @@ $$
 > **🔧 Know-how｜防膨脹回歸關卡（Size-based Ratchet）會檢查什麼？**
 >
 > - **情境**：改版多次後，擔心自己為了修小問題不斷往 `SKILL.md` 塞字，結果檔案越來越肥、效果卻沒變好。
-> - **做法**：拿新版跟基準版（`--baseline`）比對時，只要任一 `(Tier, Task)` 通過率下降、Token 增幅超過 `--max-token-regression`（預設 `20%`）、`SKILL.md` 變大超過 `--max-skill-growth`（預設 `10%`）卻沒有通過率提升，或檔案變大卻未帶來通過率提升／至少 `5%` Token 節省，關卡直接判定 `RATCHET GATE: FAIL`（回傳 `exit code 1`），由你自行決定保留或退回。
+> - **做法**：拿新版跟基準版（`--baseline`）比對時，只要任一 `(Tier, Task)` 通過率下降、**`ETPS`（每次成功預期消耗 Token）**增幅超過 `--max-token-regression`（預設 `20%`；若從 `0->Pass` 解鎖則自動通過）、`SKILL.md` 變大超過 `--max-skill-growth`（預設 `10%`）卻沒有通過率提升，或檔案變大卻未帶來通過率提升／至少 `5%` `ETPS` 節省，關卡直接判定 `RATCHET GATE: FAIL`（回傳 `exit code 1`）。同時會在 `--history-tsv` 寫入 **Protocol Provenance**（`actual_models`、`harness`、`skill_sha256`），一旦 `ActualModel` 或 `Harness` 與 `--baseline` 不同便自動輸出 `[WARN] Provenance Drift`。由你自行決定保留或退回。
 > - **為什麼**：把目前的好成績鎖成不可退步的新底線，確保每次改版都「更準、更省、或更精簡」。
 > - **沒做會怎樣**：Skill 會在一次次修補中失控膨脹，最後每次載入都先多燒一大段上下文，實戰表現反而倒退。
 
@@ -218,7 +218,9 @@ $$
 
 ---
 
-## 延伸閱讀（參考論文與開源專案，核對截至 `2026-12-06`）
+## 延伸閱讀（參考論文與開源專案，核對截至 `2026-12-07`）
+
+- Evan Miller：[*Adding Error Bars to Evals: A Statistical Approach to Language Model Evaluations*](https://arxiv.org/abs/2411.00640)（論文 `2024-11-01`，Paired Difference 95% 信賴區間方法出處）
 
 - Microsoft Research：[*SkillOpt: Executive Strategy for Self-Evolving Agent Skills*](https://arxiv.org/abs/2605.23904)（論文 `2026-05-25`；[GitHub](https://github.com/microsoft/SkillOpt) `2026-12-02`）
 - Microsoft Research：[*SkillLens*](https://arxiv.org/abs/2605.23899)（論文 `2026-05-22`；[GitHub](https://github.com/microsoft/SkillLens) `2026-12-02`）

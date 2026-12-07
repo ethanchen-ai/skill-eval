@@ -15,10 +15,11 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 
 NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+CJK_CHAR_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3000-\u303f\uff00-\uffef]")
 RESERVED_NAMES = {"anthropic-helper", "claude-tools", "skill", "default", "test"}
 LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
 
@@ -239,6 +240,114 @@ def _check_body_hygiene(body: str) -> Tuple[List[str], List[str]]:
     return warns, hints
 
 
+def estimate_tokens(text: str) -> Tuple[int, int]:
+    """Estimate token count using mixed CJK (~1.5 tok/char) and ASCII (~0.25 tok/char) heuristics."""
+    cjk_chars = len(CJK_CHAR_RE.findall(text))
+    non_cjk = len(text) - cjk_chars
+    est_tokens = max(1, int(round(cjk_chars * 1.5 + non_cjk / 4.0)))
+    return est_tokens, cjk_chars
+
+
+def _check_core_rule_density(body: str, skill_dir: Path, total_lines: int) -> Tuple[float, List[str]]:
+    """Measure non-code/non-example rule density and emit progressive-disclosure hints."""
+    hints: List[str] = []
+    in_fence = False
+    in_example_section = False
+    example_heading_level = 0
+    non_empty_total = 0
+    non_empty_code_or_example = 0
+    example_heading_re = re.compile(r"^(#+)\s*(?:example|examples|sample|samples|範例|示例)\b", re.I)
+    any_heading_re = re.compile(r"^(#+)\s+\S")
+
+    for line in body.splitlines():
+        stripped = line.strip()
+        is_fence_line = stripped.startswith("```")
+        if is_fence_line:
+            if stripped:
+                non_empty_total += 1
+                non_empty_code_or_example += 1
+            in_fence = not in_fence
+            continue
+
+        if not in_fence:
+            ex_match = example_heading_re.match(stripped)
+            if ex_match:
+                in_example_section = True
+                example_heading_level = len(ex_match.group(1))
+            elif in_example_section:
+                h_match = any_heading_re.match(stripped)
+                if h_match and len(h_match.group(1)) <= example_heading_level:
+                    in_example_section = False
+                    example_heading_level = 0
+
+        if not stripped:
+            continue
+        non_empty_total += 1
+        if in_fence or in_example_section:
+            non_empty_code_or_example += 1
+
+    example_ratio = non_empty_code_or_example / max(1, non_empty_total)
+    core_rule_density = round(1.0 - example_ratio, 3)
+    has_refs = (skill_dir / "references").is_dir() and any((skill_dir / "references").glob("*.md"))
+    if total_lines > 120 and example_ratio >= 0.40 and not has_refs:
+        hints.append(
+            f"Low Core-Rule Density: SKILL.md has {total_lines} lines with {example_ratio*100:.0f}% "
+            f"fenced code/example blocks and no references/ split (consider progressive disclosure per SkillReducer)."
+        )
+    return core_rule_density, hints
+
+
+def check_eval_manifest(manifest_path: Path) -> Tuple[List[str], List[str]]:
+    """Run static preflight checks on an eval_manifest.json file."""
+    fails: List[str] = []
+    warns: List[str] = []
+    if not manifest_path.is_file():
+        return [f"Preflight: eval_manifest.json not found: {manifest_path}"], warns
+
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig", errors="replace"))
+    except json.JSONDecodeError as exc:
+        return [f"Preflight: invalid JSON in {manifest_path.name}: {exc}"], warns
+
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("runs"), list) or not manifest["runs"]:
+        return [f"Preflight: {manifest_path.name} must be an object with a non-empty 'runs' array."], warns
+
+    tpl_dir = str(manifest.get("template_dir") or "").strip()
+    if tpl_dir and not Path(tpl_dir).is_dir():
+        fails.append(f"Preflight: manifest template_dir not found: {tpl_dir}")
+
+    snap_dir = str(manifest.get("skill_snapshot_dir") or "").strip()
+    if snap_dir:
+        snap_path = Path(snap_dir)
+        if not snap_path.is_dir() or not (snap_path / "SKILL.md").is_file():
+            fails.append(f"Preflight: manifest skill_snapshot_dir missing SKILL.md: {snap_dir}")
+
+    missing_fields = 0
+    placeholder_prompts = 0
+    missing_workdirs = 0
+    for run in manifest["runs"]:
+        if not isinstance(run, dict):
+            missing_fields += 1
+            continue
+        if any(not str(run.get(k) or "").strip() for k in ("RunID", "Tier", "Condition", "Task")):
+            missing_fields += 1
+        prompt = str(run.get("ExecutorPrompt") or "").strip()
+        if not prompt or "<TASK_PROMPT" in prompt:
+            placeholder_prompts += 1
+        workdir = str(run.get("WorkDir") or "").strip()
+        if not workdir or not Path(workdir).is_dir():
+            missing_workdirs += 1
+
+    if missing_fields:
+        fails.append(f"Preflight: {missing_fields} manifest run(s) missing required fields (RunID/Tier/Condition/Task).")
+    if placeholder_prompts:
+        warns.append(f"Preflight: {placeholder_prompts} manifest run(s) have empty or '<TASK_PROMPT' placeholder ExecutorPrompt.")
+    if missing_workdirs:
+        warns.append(f"Preflight: {missing_workdirs} manifest run(s) point to missing WorkDir path(s).")
+
+    return fails, warns
+
+
 def _harness_profile(fm_valid: bool, desc_len: int, utf16_units: int) -> Dict[str, str]:
     """Lightweight description-length & UTF-16 quick check across major agent harnesses.
 
@@ -263,7 +372,7 @@ def _harness_profile(fm_valid: bool, desc_len: int, utf16_units: int) -> Dict[st
     }
 
 
-def validate_skill(skill_dir: Path, strict: bool = False) -> Dict[str, Any]:
+def validate_skill(skill_dir: Path, strict: bool = False, manifest_path: Optional[Path] = None) -> Dict[str, Any]:
     fails: List[str] = []
     warns: List[str] = []
     hints: List[str] = []
@@ -288,10 +397,11 @@ def validate_skill(skill_dir: Path, strict: bool = False) -> Dict[str, Any]:
 
     raw = skill_md.read_text(encoding="utf-8-sig", errors="replace")
     lines = raw.splitlines()
-    est_tokens = max(1, len(raw) // 4)
+    est_tokens, cjk_chars = estimate_tokens(raw)
     info["skill_md_lines"] = len(lines)
     info["skill_md_bytes"] = len(raw.encode("utf-8"))
     info["est_tokens"] = est_tokens
+    info["cjk_chars"] = cjk_chars
 
     if len(lines) > 500:
         fails.append(f"SKILL.md has {len(lines)} lines (> 500 line limit). Move detail into references/.")
@@ -358,11 +468,21 @@ def validate_skill(skill_dir: Path, strict: bool = False) -> Dict[str, Any]:
     warns.extend(body_warns)
     hints.extend(body_hints)
 
+    core_rule_density, density_hints = _check_core_rule_density(body, skill_dir, len(lines))
+    info["core_rule_density"] = core_rule_density
+    hints.extend(density_hints)
+
     fails.extend(check_python_scripts(skill_dir))
 
     sec_fails, sec_warns = scan_security(skill_dir)
     fails.extend(sec_fails)
     warns.extend(sec_warns)
+
+    if manifest_path is not None:
+        m_fails, m_warns = check_eval_manifest(manifest_path)
+        fails.extend(m_fails)
+        warns.extend(m_warns)
+        info["manifest_checked"] = str(manifest_path.resolve())
 
     status = "FAIL" if (fails or (strict and warns)) else "PASS"
     has_secret = any("secret" in f.lower() for f in fails)
@@ -486,6 +606,7 @@ def main() -> int:
     parser.add_argument("--out", default="", help="Optional path to save UTF-8 JSON report")
     parser.add_argument("--out-md", default="", help="Optional path to save UTF-8 Markdown audit report")
     parser.add_argument("--strict", action="store_true", help="Treat warnings as failures")
+    parser.add_argument("--manifest", default="", help="Optional eval_manifest.json path for preflight prompt/template checks")
     args = parser.parse_args()
 
     target = Path(args.skill_dir)
@@ -505,7 +626,8 @@ def main() -> int:
             print(_format_scan_all_markdown(scan))
         return 0 if scan["all_pass"] else 1
 
-    result = validate_skill(target, strict=args.strict)
+    manifest_p = Path(args.manifest).resolve() if args.manifest else None
+    result = validate_skill(target, strict=args.strict, manifest_path=manifest_p)
     if args.out:
         out_path = Path(args.out).resolve()
         out_path.parent.mkdir(parents=True, exist_ok=True)

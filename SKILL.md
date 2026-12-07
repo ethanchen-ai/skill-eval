@@ -5,7 +5,7 @@ license: MIT
 compatibility: "Requires Python 3.8+ (standard library only). Supports Antigravity, Claude Code, Codex, and Gemini CLI logs on Windows, macOS, and Linux."
 metadata:
   author: ethanchen-ai
-  version: "2.0.0"
+  version: "2.1.0"
   category: agent-evaluation
   tags: [skill-eval, token-roi, quota-efficiency, benchmark, validation, regression-gate]
 ---
@@ -14,7 +14,7 @@ metadata:
 
 4-layer validation, `E0–E2` evidence-gated 0–10 scoring, and subscription quota Token-ROI profiling for **workflow-oriented Agent Skills** (verifiable tasks where a crisp skill cuts retries/tokens or lets a lightweight model replace a frontier model).
 Methodology (`E0–E3`, Pass-Only Tokens, `ETPS`, `Quota Stretch`, `Model Downgrade Savings`, read-only regression gate): [references/eval-methodology.md](./references/eval-methodology.md) | [繁體中文](./references/eval-methodology.zh-TW.md). Badges (`--badge-json` / `--publish`): [references/badges.md](./references/badges.md) | [繁體中文](./references/badges.zh-TW.md). (Read `references/` only when asked.)
-`SKILL_DIR` = `~/.gemini/config/skills/skill-eval`.
+`SKILL_DIR` = the directory containing this `SKILL.md` (resolve relative to this skill's installation directory).
 
 ## Execution & Output Rules
 - **Lead with the score**: Begin replies with the **0.0–10.0 Score, Grade (`A–F` + Evidence Level `E0–E2`), and 1-sentence verdict**, then details.
@@ -29,7 +29,7 @@ python "SKILL_DIR/scripts/validate_skill.py" "SKILLS_ROOT_DIR" --scan-all --out-
 ```
 
 ### 2. Neighbor-Aware Trigger Routing Eval (Layer 2 — `E1`)
-Split ≥ 10 Positive/Negative queries 60/40, build distractor-packed router prompts, run $k = 3$ trials, then score confusion:
+Split ≥ 10 Positive/Negative queries 60/40, build distractor-packed router prompts, run k=3 trials, then score confusion:
 ```powershell
 python "SKILL_DIR/scripts/prepare_eval.py" split-triggers "triggers.json" --out-dir "EVAL_DIR/triggers"
 python "SKILL_DIR/scripts/prepare_eval.py" build-triggers --triggers "EVAL_DIR/triggers/test.json" --skill-dir "TARGET_SKILL_DIR" --out-dir "EVAL_DIR/triggers/prompts"
@@ -37,7 +37,7 @@ python "SKILL_DIR/scripts/summarize_eval.py" score-triggers --truth "EVAL_DIR/tr
 ```
 
 ### 3. Isolated Cross-Model A/B Eval (Layer 3 — `E2`)
-Default: `flash_lite` vs `pro` × `Off` vs `On` × ≥ 2–3 verifiable tasks × $k = 3$ trials ($k = 5\text{--}10$ for release gates). Pass `--skill-dir` to snapshot cleanly (strips `evals/`/`tests/`):
+Default: `flash_lite` vs `pro` × `Off` vs `On` × ≥ 2–3 verifiable tasks × k=3 trials (k=5-10 for release gates). Pass `--skill-dir` to snapshot cleanly (strips `evals/`/`tests/`):
 ```powershell
 python "SKILL_DIR/scripts/prepare_eval.py" init-runs --template "EVAL_DIR/template" --skill-dir "TARGET_SKILL_DIR" --out-dir "EVAL_DIR" --models flash_lite,pro --tasks T1,T2 --conditions Off,On --reps 3
 ```
@@ -53,4 +53,4 @@ Optional README badges (`scripts/publish_badge.py`): `--badge-json` (static) or 
 ## Guardrails
 1. **Isolation**: Always use fresh subagents, clean snapshots (`--skill-dir`), and isolated `runs/` workdirs.
 2. **Untrusted Skills**: Inspect third-party `scripts/` before executing with write access.
-3. **Fair Metrics**: Compare Pass Rate ($\text{pass@}k$, $\text{pass}^k$, Hake $g$) and **Pass-Only / ETPS (`Quota Stretch`)** before raw token medians.
+3. **Fair Metrics**: Compare Pass Rate (pass@k, pass^k [p̂^k], Hake g) and **Pass-Only / ETPS (`Quota Stretch`)** before raw token medians.

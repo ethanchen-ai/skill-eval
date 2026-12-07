@@ -12,10 +12,12 @@ Zero external dependencies (Python 3.8+ standard library only).
 
 import argparse
 import json
+import math
 import random
 import re
 import shutil
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List, Set, Tuple
 
@@ -28,6 +30,15 @@ SNAPSHOT_IGNORE_PATTERNS = (
 )
 
 TOKEN_RE = re.compile(r"[a-z0-9_]+|[\u4e00-\u9fff]")
+TRIGGER_STOPWORDS: Set[str] = {
+    "a", "an", "and", "are", "as", "at", "be", "by", "can", "do", "don", "dont",
+    "for", "from", "has", "have", "if", "in", "into", "is", "it", "its", "may",
+    "no", "not", "of", "on", "only", "or", "should", "so", "such", "that", "the",
+    "their", "them", "then", "there", "these", "this", "to", "use", "used", "using",
+    "was", "we", "were", "what", "when", "where", "which", "who", "why", "will",
+    "with", "without", "you", "your",
+    "skill", "skills", "agent", "agents", "tool", "tools", "avoid", "also",
+}
 
 
 def _read_text_safe(path: Path) -> str:
@@ -278,8 +289,52 @@ def cmd_split_triggers(args: argparse.Namespace) -> int:
     return 0
 
 
-def _tokenize(text: str) -> Set[str]:
-    return set(TOKEN_RE.findall(text.lower()))
+def _tokenize_terms(text: str) -> List[str]:
+    terms: List[str] = []
+    for tok in TOKEN_RE.findall(text.lower()):
+        if tok in TRIGGER_STOPWORDS:
+            continue
+        if len(tok) == 1 and "a" <= tok <= "z":
+            continue
+        terms.append(tok)
+    return terms
+
+
+def _tfidf_cosine_similarities(target_terms: List[str], neighbor_terms_list: List[List[str]]) -> List[float]:
+    """Compute TF-IDF cosine similarity between target skill and each candidate neighbor."""
+    if not neighbor_terms_list:
+        return []
+    docs = [target_terms] + neighbor_terms_list
+    n_docs = len(docs)
+    df: Counter = Counter()
+    for doc in docs:
+        for term in set(doc):
+            df[term] += 1
+
+    idf: Dict[str, float] = {
+        term: math.log((n_docs + 1) / (freq + 1)) + 1.0
+        for term, freq in df.items()
+    }
+
+    def _vec(terms: List[str]) -> Tuple[Dict[str, float], float]:
+        tf = Counter(terms)
+        weights = {t: cnt * idf[t] for t, cnt in tf.items() if t in idf}
+        norm = math.sqrt(sum(w * w for w in weights.values()))
+        return weights, norm
+
+    t_vec, t_norm = _vec(target_terms)
+    if t_norm == 0.0:
+        return [0.0] * len(neighbor_terms_list)
+
+    sims: List[float] = []
+    for n_terms in neighbor_terms_list:
+        n_vec, n_norm = _vec(n_terms)
+        if n_norm == 0.0:
+            sims.append(0.0)
+            continue
+        dot = sum(w * n_vec[t] for t, w in t_vec.items() if t in n_vec)
+        sims.append(dot / (t_norm * n_norm))
+    return sims
 
 
 def cmd_build_triggers(args: argparse.Namespace) -> int:
@@ -303,10 +358,11 @@ def cmd_build_triggers(args: argparse.Namespace) -> int:
         print("[ERROR] Triggers JSON must be a non-empty JSON array.", file=sys.stderr)
         return 1
 
-    query_corpus = " ".join(str(q.get("prompt", "")) for q in queries)
-    target_tokens = _tokenize(f"{target_desc} {query_corpus}")
+    target_terms = _tokenize_terms(f"{target_name} {target_desc}")
+    if not target_terms:
+        target_terms = _tokenize_terms(target_name)
 
-    candidates: List[Tuple[float, Dict[str, str]]] = []
+    raw_neighbors: List[Tuple[str, str, List[str]]] = []
     if neighbors_root.is_dir():
         for child in sorted(neighbors_root.iterdir(), key=lambda p: p.name.lower()):
             if child.name.startswith(".") or not child.is_dir():
@@ -320,10 +376,14 @@ def cmd_build_triggers(args: argparse.Namespace) -> int:
             n_name = n_name or child.name
             if n_name == target_name:
                 continue
-            n_tok = _tokenize(f"{n_name} {n_desc}")
-            union = target_tokens | n_tok
-            jacc = (len(target_tokens & n_tok) / len(union)) if union else 0.0
-            candidates.append((jacc, {"name": n_name, "description": n_desc, "similarity": round(jacc, 4)}))
+            n_terms = _tokenize_terms(f"{n_name} {n_desc}")
+            raw_neighbors.append((n_name, n_desc, n_terms))
+
+    sims = _tfidf_cosine_similarities(target_terms, [item[2] for item in raw_neighbors])
+    candidates: List[Tuple[float, Dict[str, Any]]] = [
+        (sim, {"name": n_name, "description": n_desc, "similarity": round(sim, 4)})
+        for (n_name, n_desc, _), sim in zip(raw_neighbors, sims)
+    ]
 
     candidates.sort(key=lambda item: (-item[0], item[1]["name"].lower()))
     selected_neighbors = [item[1] for item in candidates[: max(0, args.max_neighbors)]]
@@ -360,6 +420,7 @@ def cmd_build_triggers(args: argparse.Namespace) -> int:
         "triggers_file": str(triggers_path),
         "queries_count": len(queries),
         "trials": args.trials,
+        "similarity_metric": "tfidf_cosine",
         "selected_neighbors": selected_neighbors,
         "trial_prompt_files": trial_files,
     }

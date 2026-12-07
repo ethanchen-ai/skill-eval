@@ -234,3 +234,13 @@ $$
 - Chen et al.：[*Evaluating Large Language Models Trained on Code*](https://arxiv.org/abs/2107.03374)（論文 `2021-07-14`，`pass@k` 原始出處）
 - Yao et al.：[*τ-bench: A Benchmark for Tool-Agent-User Interaction in Real-World Domains*](https://arxiv.org/abs/2406.12045)（論文 `2024-06-17`，`pass^k` 原始出處）
 - Richard R. Hake：[*Interactive-engagement versus traditional methods*](https://www.per-central.org/items/detail.cfm?ID=2662)（1998，Hake 正規化增益原始出處）
+
+## 相關專案與致謝
+
+`skill-eval` 專注於**零外部依賴的 Workflow 型 Skill 本機 Token-ROI 實測**（多工具本機日誌自動解析、`ETPS`、額度放大倍數與輕量模型替代效果），與社群中其他優秀工具形成互補：
+
+| 專案 | 核心定位 | 與 `skill-eval` 的關聯與靈感來源 |
+| :--- | :--- | :--- |
+| [**NVIDIA/SkillEvaluator**](https://github.com/NVIDIA/SkillEvaluator) | 企業級 CI/CD 閘門、500+ 安全規則、重複內容檢查與 Docker 沙盒評測 | 啟發了實測無提升時限制最高等第（C 級）的設計（ACES，arXiv:2608.20614）與輕量級 UTF-16 跨工具描述長度檢查。 |
+| [**alchaincyf/darwin-skill**](https://github.com/alchaincyf/darwin-skill) | 自動迭代優化 Skill 與主觀創作類任務盲評 | 啟發了 `E0–E3` 證據分級、多 Skill 混測觸發準確率與防止檔案越改越肥的把關概念。 |
+| **`ethanchen-ai/skill-eval`** | 多工具本機日誌解析、訂閱制 Token-ROI（`ETPS`）與用輕量模型取代大模型實測 | 純 Python 標準函式庫輕量評測套件（免 Docker／API Key），只負責量測與驗收把關，不自動改寫檔案。 |

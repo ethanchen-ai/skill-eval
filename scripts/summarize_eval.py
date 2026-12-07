@@ -22,11 +22,13 @@ import re
 import statistics
 import subprocess
 import sys
+import shlex
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from eval_contracts import full_evidence_issue, read_eval_mode
 
 DEFAULT_BRAIN_DIR = Path.home() / ".gemini" / "antigravity" / "brain"
 CHILD_CONVID_RE = re.compile(r'"conversationId"\s*:\s*"([0-9a-fA-F-]{36})"')
@@ -580,6 +582,7 @@ def cmd_collect(args: argparse.Namespace) -> int:
         return 1
 
     manifest = json.loads(_read_text_safe(manifest_path))
+    eval_mode = str(manifest.get("eval_mode") or "").strip().lower()
     brain_dir = Path(args.brain_dir).resolve() if args.brain_dir else DEFAULT_BRAIN_DIR
     logs_dir = Path(args.logs_dir).resolve() if args.logs_dir else None
     verifier_tpl = args.verifier_cmd or manifest.get("verifier_cmd") or ""
@@ -604,23 +607,40 @@ def cmd_collect(args: argparse.Namespace) -> int:
                 work_dir_native=work_dir_native,
                 run_id=item["RunID"],
             )
-            proc = subprocess.run(cmd_str, shell=True, capture_output=True, text=True)
-            passed = "Pass" if proc.returncode == 0 else "Fail"
-            if proc.returncode != 0:
-                combined = proc.stdout + "\n" + proc.stderr
+            try:
+                proc = subprocess.run(
+                    shlex.split(cmd_str),
+                    shell=False,
+                    cwd=work_dir_native,
+                    capture_output=True,
+                    text=True,
+                    timeout=args.verifier_timeout,
+                )
+                returncode = proc.returncode
+                stdout, stderr = proc.stdout, proc.stderr
+            except subprocess.TimeoutExpired as exc:
+                returncode = -1
+                stdout = exc.stdout.decode(errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+                stderr = f"Verifier timed out after {args.verifier_timeout}s."
+            except (OSError, ValueError) as exc:
+                returncode = -1
+                stdout, stderr = "", f"Verifier could not start: {exc}"
+            passed = "Pass" if returncode == 0 else "Fail"
+            if returncode != 0:
+                combined = stdout + "\n" + stderr
                 fail_lines = [l.strip() for l in combined.splitlines() if "FAIL" in l.upper()]
                 if fail_lines:
                     fail_reason = "; ".join(fail_lines[:3])
                 else:
-                    err_lines = [l.strip() for l in proc.stderr.splitlines() if l.strip()]
+                    err_lines = [l.strip() for l in stderr.splitlines() if l.strip()]
                     if not err_lines:
-                        err_lines = [l.strip() for l in proc.stdout.splitlines() if l.strip()]
+                        err_lines = [l.strip() for l in stdout.splitlines() if l.strip()]
                     err_tail = " | ".join(err_lines[-2:])
-                    fail_reason = f"{err_tail} (exit={proc.returncode})" if err_tail else f"exit={proc.returncode}"
-                if proc.returncode != 1 and verifier_err_shown < 3:
+                    fail_reason = f"{err_tail} (exit={returncode})" if err_tail else f"exit={returncode}"
+                if returncode != 1 and verifier_err_shown < 3:
                     verifier_err_shown += 1
                     print(
-                        f"[WARN] Verifier error on {item['RunID']} (exit={proc.returncode}): {fail_reason}",
+                        f"[WARN] Verifier error on {item['RunID']} (exit={returncode}): {fail_reason}",
                         file=sys.stderr,
                     )
             else:
@@ -645,6 +665,7 @@ def cmd_collect(args: argparse.Namespace) -> int:
             })
 
         rows.append({
+            "EvalMode": eval_mode,
             "RunID": item["RunID"],
             "Tier": item["Tier"],
             "ActualModel": metrics["ActualModel"],
@@ -1217,6 +1238,19 @@ def cmd_report(args: argparse.Namespace) -> int:
     if csv_path and not csv_path.is_file():
         print(f"[ERROR] CSV not found: {csv_path}", file=sys.stderr)
         return 1
+    if csv_path:
+        try:
+            csv_mode = read_eval_mode(csv_path)
+        except (OSError, csv.Error, ValueError) as exc:
+            print(f"[ERROR] Invalid results CSV: {exc}", file=sys.stderr)
+            return 1
+        if csv_mode == "quick":
+            print("[ERROR] Full report scoring and badges cannot consume Quick Evaluation results.", file=sys.stderr)
+            return 1
+        issue = full_evidence_issue(csv_path)
+        if issue:
+            print(f"[ERROR] {issue}", file=sys.stderr)
+            return 1
 
     lint_data = json.loads(_read_text_safe(Path(args.lint_json))) if args.lint_json else None
     trigger_data = json.loads(_read_text_safe(Path(args.trigger_json))) if args.trigger_json else None
@@ -1734,6 +1768,33 @@ def cmd_quick_report(args: argparse.Namespace) -> int:
     with csv_path.open("r", encoding="utf-8", newline="") as f:
         raw_rows = list(csv.DictReader(f))
 
+    try:
+        csv_mode = read_eval_mode(csv_path)
+    except (OSError, csv.Error, ValueError) as exc:
+        print(f"[ERROR] Invalid results CSV: {exc}", file=sys.stderr)
+        return 1
+    if csv_mode and csv_mode != "quick":
+        print(f"[ERROR] quick-report requires a Quick Evaluation CSV (found mode '{csv_mode}').", file=sys.stderr)
+        return 1
+    if len(raw_rows) != 2:
+        print(f"[ERROR] quick-report requires exactly 2 rows (one Off and one On); found {len(raw_rows)}.", file=sys.stderr)
+        return 1
+    conditions = [str(row.get("Condition", "")).strip().lower() for row in raw_rows]
+    if sorted(conditions) != ["off", "on"]:
+        print("[ERROR] quick-report requires exactly one Off row and one On row.", file=sys.stderr)
+        return 1
+    off_identity = next(row for row in raw_rows if str(row.get("Condition", "")).strip().lower() == "off")
+    on_identity = next(row for row in raw_rows if str(row.get("Condition", "")).strip().lower() == "on")
+    if not str(off_identity.get("ActualModel", "")).strip():
+        print("[ERROR] ActualModel is missing; the Off/On model match cannot be verified.", file=sys.stderr)
+        return 1
+    for key in ("Tier", "ActualModel", "Task", "Rep"):
+        off_value = str(off_identity.get(key, "")).strip().lower()
+        on_value = str(on_identity.get(key, "")).strip().lower()
+        if off_value != on_value:
+            print(f"[ERROR] Off and On rows do not match on {key}: '{off_value}' vs '{on_value}'.", file=sys.stderr)
+            return 1
+
     off_row: Optional[Dict[str, Any]] = None
     on_row: Optional[Dict[str, Any]] = None
     for r in raw_rows:
@@ -1881,6 +1942,7 @@ def main() -> int:
     p_col.add_argument("--logs-dir", default="", help="Optional root directory containing CLI session logs")
     p_col.add_argument("--verifier-cmd", default="", help="Verifier command template using {task} (original case), {task_lower}, {work_dir} (POSIX slashes), {work_dir_native}, and {run_id}")
     p_col.add_argument("--reverify", action="store_true", help="Re-run verifier even when PassFail is already set in manifest")
+    p_col.add_argument("--verifier-timeout", type=float, default=120.0, help="Maximum seconds per verifier command (default: 120)")
     p_col.add_argument("--out-diagnostics", default="", help="Optional path to write semantic optimizer_feedback.json")
     p_col.set_defaults(func=cmd_collect)
 

@@ -234,3 +234,13 @@ When you manually revise a workflow `SKILL.md` (e.g., `v1` → `v2`), pass `--ba
 - Chen et al.: [*Evaluating Large Language Models Trained on Code*](https://arxiv.org/abs/2107.03374) (paper `2021-07-14`, origin of `pass@k`)
 - Yao et al.: [*τ-bench: A Benchmark for Tool-Agent-User Interaction in Real-World Domains*](https://arxiv.org/abs/2406.12045) (paper `2024-06-17`, origin of `pass^k`)
 - Richard R. Hake: [*Interactive-engagement versus traditional methods*](https://www.per-central.org/items/detail.cfm?ID=2662) (1998, origin of Hake's normalized gain)
+
+## Related Work & Acknowledgments
+
+`skill-eval` focuses on **zero-dependency local Token-ROI benchmarking for workflow skills** (multi-harness session log parsing, `ETPS`, `Quota Stretch`, and `Model Downgrade Savings`) and complements broader skill tooling:
+
+| Project | Primary Focus | Relationship to `skill-eval` |
+| :--- | :--- | :--- |
+| [**NVIDIA/SkillEvaluator**](https://github.com/NVIDIA/SkillEvaluator) | Enterprise CI/CD gates, 500+ security rules, semantic deduplication & Docker sandbox eval | Inspired our zero-lift grade cap (ACES, arXiv:2608.20614) and lightweight UTF-16 harness threshold check. |
+| [**alchaincyf/darwin-skill**](https://github.com/alchaincyf/darwin-skill) | Autonomous skill evolution loop & blind judging for subjective/creative skills | Inspired our `E0–E3` evidence framing, neighbor-aware trigger testing, and size-based regression guard. |
+| **`ethanchen-ai/skill-eval`** | Local multi-harness log parsing, subscription Token-ROI (`ETPS`), and cross-model downgrade savings | Lightweight evaluator (pure Python stdlib, no Docker/API key) built to verify workflow skills locally without auto-editing files. |

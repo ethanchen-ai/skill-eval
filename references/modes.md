@@ -17,6 +17,8 @@
 
 Never convert Quick `0–2` scores into Full `0–10` scores, and never overwrite Full reports or badges with Quick results.
 
+Newly collected CSVs record their mode. Quick reports require exactly one matching Off/On pair. Full reports and badges require at least two model tiers, two tasks, and three distinct repetitions in every Off/On cell. Legacy CSVs remain readable when they contain this full evidence matrix; a legacy two-run Quick CSV cannot be promoted to a Full report or badge.
+
 ## Quick Scoring Rules (`0–2` or `Inconclusive`)
 
 - **Inconclusive** (assigned instead of a numerical score when):

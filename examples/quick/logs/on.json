@@ -1,0 +1,13 @@
+{
+  "messages": [
+    {
+      "type": "gemini",
+      "model": "example-model",
+      "tokens": {
+        "input": 950,
+        "output": 150,
+        "cached": 100
+      }
+    }
+  ]
+}

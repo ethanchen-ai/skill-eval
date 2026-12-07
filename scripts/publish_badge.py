@@ -17,6 +17,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
+from eval_contracts import full_evidence_issue, read_eval_mode
 BADGE_LABEL = "Token Savings"
 BADGE_LABEL_COLOR = "0f172a"
 
@@ -95,6 +96,12 @@ def build_eval_payload(
     rows = list(csv.DictReader(io.StringIO(_read_csv_text(csv_path))))
     if not rows:
         raise ValueError(f"CSV has no data rows: {csv_path}")
+    mode = read_eval_mode(csv_path)
+    if mode == "quick":
+        raise ValueError("Quick Evaluation results cannot be used to generate or publish Full Evaluation badges.")
+    issue = full_evidence_issue(csv_path)
+    if issue:
+        raise ValueError(issue)
 
     tier_target = tier_filter.strip().lower()
     groups: Dict[Tuple[str, str, str], List[Dict[str, str]]] = defaultdict(list)

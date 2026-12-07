@@ -153,7 +153,60 @@ def cmd_init_runs(args: argparse.Namespace) -> int:
         print(f"[ERROR] Template directory not found: {template_dir}", file=sys.stderr)
         return 1
 
+    src_skill = Path(args.skill_dir).resolve() if args.skill_dir else None
+    if src_skill is not None and not src_skill.is_dir():
+        print(f"[ERROR] Skill directory not found: {src_skill}", file=sys.stderr)
+        return 1
+
+    mode = getattr(args, "mode", "full")
+    models_raw = args.models if args.models is not None else ("selected" if mode == "quick" else "flash_lite,pro")
+    tasks_raw = args.tasks if args.tasks is not None else ("T1" if mode == "quick" else "T1,T2")
+    reps = args.reps if args.reps is not None else (1 if mode == "quick" else 3)
+    models = [m.strip() for m in models_raw.split(",") if m.strip()]
+    tasks = [t.strip() for t in tasks_raw.split(",") if t.strip()]
+    conditions = [c.strip() for c in args.conditions.split(",") if c.strip()]
+    ignore_patterns = [p.strip() for p in args.ignore.split(",") if p.strip()]
+    if not models or not tasks or reps < 1:
+        print("[ERROR] At least one model and task are required, and repetitions must be positive.", file=sys.stderr)
+        return 1
+    if len(set(m.lower() for m in models)) != len(models) or len(set(t.lower() for t in tasks)) != len(tasks):
+        print("[ERROR] Duplicate model or task IDs are not allowed.", file=sys.stderr)
+        return 1
+    if len(conditions) != 2 or {c.lower() for c in conditions} != {"off", "on"}:
+        print("[ERROR] Conditions must contain exactly one Off and one On.", file=sys.stderr)
+        return 1
+    if mode == "quick" and (len(models) != 1 or len(tasks) != 1 or reps != 1):
+        print(
+            "[ERROR] Quick mode requires exactly 1 model, 1 task, and 1 repetition "
+            f"(got models={len(models)}, tasks={len(tasks)}, reps={reps}).",
+            file=sys.stderr,
+        )
+        return 1
+    prompts_map = _load_prompts(args.prompts_json)
+    if args.prompts_json and not prompts_map:
+        print(f"[ERROR] Prompts JSON is missing, invalid, or contains no task prompts: {args.prompts_json}", file=sys.stderr)
+        return 1
+
     runs_dir = out_dir / "runs"
+    snap_root = out_dir / "skill_snapshot"
+    manifest_path = out_dir / "eval_manifest.json"
+    managed = [runs_dir, snap_root, manifest_path]
+    sources = [template_dir] + ([src_skill] if src_skill is not None else [])
+    for dest in managed:
+        for source in sources:
+            if dest == source or dest in source.parents or source in dest.parents:
+                print(f"[ERROR] Output path overlaps an input path: {dest} <-> {source}", file=sys.stderr)
+                return 1
+    existing = [p for p in managed if p.exists()]
+    if existing and not args.force:
+        print(
+            "[ERROR] Evaluation outputs already exist. Choose a new --out-dir or pass --force "
+            "to replace only runs/, skill_snapshot/, and eval_manifest.json.",
+            file=sys.stderr,
+        )
+        return 1
+
+    out_dir.mkdir(parents=True, exist_ok=True)
     if runs_dir.exists():
         shutil.rmtree(runs_dir)
     runs_dir.mkdir(parents=True, exist_ok=True)
@@ -162,12 +215,9 @@ def cmd_init_runs(args: argparse.Namespace) -> int:
     skill_name = ""
     skill_md_bytes = 0
     skill_md_lines = 0
-    if args.skill_dir:
-        src_skill = Path(args.skill_dir).resolve()
-        if not src_skill.is_dir():
-            print(f"[ERROR] Skill directory not found: {src_skill}", file=sys.stderr)
-            return 1
-        snap_root = out_dir / "skill_snapshot"
+    if src_skill is None and snap_root.exists():
+        shutil.rmtree(snap_root)
+    if src_skill is not None:
         if snap_root.exists():
             shutil.rmtree(snap_root)
         snap_dest = snap_root / src_skill.name
@@ -184,26 +234,6 @@ def cmd_init_runs(args: argparse.Namespace) -> int:
             skill_md_lines = len(raw_md.splitlines())
             parsed_name, _ = _parse_name_desc(s_md)
             skill_name = parsed_name or src_skill.name
-
-    prompts_map = _load_prompts(args.prompts_json)
-    mode = getattr(args, "mode", "full")
-    models_raw = args.models if args.models is not None else ("selected" if mode == "quick" else "flash_lite,pro")
-    tasks_raw = args.tasks if args.tasks is not None else ("T1" if mode == "quick" else "T1,T2")
-    reps = args.reps if args.reps is not None else (1 if mode == "quick" else 3)
-
-    models = [m.strip() for m in models_raw.split(",") if m.strip()]
-    tasks = [t.strip() for t in tasks_raw.split(",") if t.strip()]
-    conditions = [c.strip() for c in args.conditions.split(",") if c.strip()]
-    ignore_patterns = [p.strip() for p in args.ignore.split(",") if p.strip()]
-
-    if mode == "quick":
-        if len(models) != 1 or len(tasks) != 1 or reps != 1:
-            print(
-                "[ERROR] Quick mode requires exactly 1 model, 1 task, and 1 repetition "
-                f"(got models={len(models)}, tasks={len(tasks)}, reps={reps}).",
-                file=sys.stderr,
-            )
-            return 1
 
     def _resolve_task_template(task_id: str) -> Tuple[Path, bool]:
         exact = template_dir / task_id
@@ -273,7 +303,6 @@ def cmd_init_runs(args: argparse.Namespace) -> int:
         "skill_md_lines": skill_md_lines,
         "runs": entries,
     }
-    manifest_path = out_dir / "eval_manifest.json"
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"Created {len(entries)} isolated run directories under {runs_dir}")
     if len(tasks) > 1 and len(shared_template_tasks) == len(tasks):
@@ -519,7 +548,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Prepare isolated eval runs or neighbor-aware trigger packs.")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_init = sub.add_parser("init-runs", help="Create isolated run workdirs, clean skill snapshot & eval_manifest.json")
+    p_init = sub.add_parser("init-runs", help="Create isolated run workdirs and an evaluation manifest")
     p_init.add_argument("--mode", choices=["quick", "full"], default="full", help="Evaluation mode preset (default: full for backward compatibility; use quick for 1 model x 1 task x Off/On x 1 rep)")
     p_init.add_argument("--template", required=True, help="Source fixture template directory")
     p_init.add_argument("--out-dir", required=True, help="Destination eval workspace directory")
@@ -531,6 +560,7 @@ def main() -> int:
     p_init.add_argument("--verifier-cmd", default="", help="Optional verifier command template using {task} (original case), {task_lower}, {work_dir}, and {run_id}")
     p_init.add_argument("--skill-dir", default="", help="Optional target skill dir to snapshot cleanly (strips eval/test files)")
     p_init.add_argument("--prompts-json", default="", help="Optional JSON mapping task IDs to prompts")
+    p_init.add_argument("--force", action="store_true", help="Replace existing runs/, skill_snapshot/, and eval_manifest.json in --out-dir")
     p_init.set_defaults(func=cmd_init_runs)
 
     p_trig = sub.add_parser("split-triggers", help="Stratified 60/40 train/test split for trigger evals")

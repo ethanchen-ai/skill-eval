@@ -30,20 +30,27 @@ pending = [r for r in manifest.get("runs", []) if not r.get("ConvID")]
 result_schema = {
     "type": "object",
     "properties": {
+        "run_id": {"type": "string"},
         "status": {"type": "string"},
         "conversation_id": {"type": "string"},
         "summary": {"type": "string"},
     },
-    "required": ["status", "summary"],
+    "required": ["run_id", "status", "summary"],
 }
 
 
 def _build_prompt(run_item):
     return (
         f"{run_item['ExecutorPrompt']}\n"
-        "Return JSON matching the output schema; set `conversation_id` to your "
+        f"Return JSON matching the output schema and set `run_id` to `{run_item['RunID']}`; set `conversation_id` to your "
         "`ANTIGRAVITY_CONVERSATION_ID` environment variable if available (else empty string)."
     )
+
+
+def _save_manifest_atomic(path, data):
+    temp_path = path.with_name(path.name + ".tmp")
+    temp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    temp_path.replace(path)
 
 
 phase("Layer 3 Isolated A/B Runs")  # type: ignore[name-defined]
@@ -61,12 +68,20 @@ for start in range(0, len(pending), batch_size):
             role=f"{r['RunID']} {r['Tier']} {r['Condition']} {r['Task']}",
         ),
     )
-    for run_item, res in zip(chunk, results):
+    if len(results) != len(chunk):
+        log(f"[WARN] Batch returned {len(results)} result(s) for {len(chunk)} run(s)")
+    for index, run_item in enumerate(chunk):
+        res = results[index] if index < len(results) and isinstance(results[index], dict) else {}
+        returned_id = str(res.get("run_id", "")).strip()
+        if returned_id and returned_id != run_item["RunID"]:
+            log(f"[WARN] Ignoring mismatched result ID {returned_id!r} for {run_item['RunID']}")
+            res = {}
         conv_id = str(res.get("conversation_id", "")).strip()
         if conv_id:
             run_item["ConvID"] = conv_id
-        completed.append({"RunID": run_item["RunID"], "status": res.get("status"), "ConvID": conv_id})
-    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        run_item["RunStatus"] = str(res.get("status") or "missing_result")
+        completed.append({"RunID": run_item["RunID"], "status": run_item["RunStatus"], "ConvID": conv_id})
+    _save_manifest_atomic(manifest_path, manifest)
 
 log(json.dumps({"dispatched": len(completed), "results": completed}, ensure_ascii=False))  # type: ignore[name-defined]
 print(json.dumps({"dispatched": len(completed), "manifest": str(manifest_path)}, ensure_ascii=False))

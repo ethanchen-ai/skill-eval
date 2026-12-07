@@ -15,7 +15,7 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 
 NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
@@ -195,10 +195,23 @@ def _check_orphan_files(skill_dir: Path, raw_skill_md: str) -> List[str]:
     """Warn on files under references/ or scripts/ not mentioned in SKILL.md or references/*.md."""
     warns: List[str] = []
     md_corpus = [raw_skill_md]
+    imported_modules: Set[str] = set()
     refs_dir = skill_dir / "references"
     if refs_dir.is_dir():
         for ref_md in refs_dir.rglob("*.md"):
             md_corpus.append(ref_md.read_text(encoding="utf-8-sig", errors="replace"))
+    scripts_dir = skill_dir / "scripts"
+    if scripts_dir.is_dir():
+        for source in scripts_dir.rglob("*.py"):
+            try:
+                tree = ast.parse(source.read_text(encoding="utf-8-sig", errors="replace"))
+            except SyntaxError:
+                continue
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    imported_modules.update(alias.name.split(".", 1)[0] for alias in node.names)
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    imported_modules.add(node.module.split(".", 1)[0])
     combined = "\n".join(md_corpus)
 
     for folder in ("references", "scripts"):
@@ -211,6 +224,8 @@ def _check_orphan_files(skill_dir: Path, raw_skill_md: str) -> List[str]:
             if any(part in {".git", "__pycache__", "node_modules"} for part in p.parts):
                 continue
             if p.name in {".DS_Store", "__init__.py"}:
+                continue
+            if folder == "scripts" and p.suffix == ".py" and p.stem in imported_modules:
                 continue
             if p.name not in combined:
                 warns.append(f"Orphan file not referenced in SKILL.md or references/: {p.relative_to(skill_dir).as_posix()}")

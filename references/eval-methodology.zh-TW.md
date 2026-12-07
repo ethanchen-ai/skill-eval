@@ -94,7 +94,7 @@ $$
 g = \frac{\text{Pass}_{\text{On}} - \text{Pass}_{\text{Off}}}{1 - \text{Pass}_{\text{Off}}}
 $$
 
-用於 **E2 階段**，衡量啟用 Skill 後補齊了多少原本未能通過的空間。例如未啟用 Skill 時 10 題對 4 題（錯 6 題），啟用後對 7 題（多對 3 題），相當於補齊了原本 6 題錯誤空間的一半，因此 `g = +50%`。
+用於 **E2 階段**，衡量啟用 Skill 後補齊了多少原本未能通過的空間。
 
 > [!NOTE]
 > **📖 名詞｜Hake 正規化增益（Hake's Normalized Gain，`g`）**

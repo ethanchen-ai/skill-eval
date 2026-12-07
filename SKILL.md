@@ -13,7 +13,7 @@ metadata:
 # Skill Eval
 
 4-layer validation, `E0–E2` evidence-gated 0–10 scoring, and subscription quota Token-ROI profiling for **workflow-oriented Agent Skills** (verifiable tasks where a crisp skill cuts retries/tokens or lets a lightweight model replace a frontier model).
-Methodology (`E0–E3`, Pass-Only Tokens, `ETPS`, `Quota Stretch`, `Model Downgrade Savings`, read-only regression gate): [references/eval-methodology.md](./references/eval-methodology.md) | [繁體中文](./references/eval-methodology.zh-TW.md) (read only when asked about methodology).
+Methodology (`E0–E3`, Pass-Only Tokens, `ETPS`, `Quota Stretch`, `Model Downgrade Savings`, read-only regression gate): [references/eval-methodology.md](./references/eval-methodology.md) | [繁體中文](./references/eval-methodology.zh-TW.md). Badges (`--badge-json` / `--publish`): [references/badges.md](./references/badges.md) | [繁體中文](./references/badges.zh-TW.md). (Read `references/` only when asked.)
 `SKILL_DIR` = `~/.gemini/config/skills/skill-eval`.
 
 ## Execution & Output Rules
@@ -48,7 +48,7 @@ Run one fresh subagent per `eval_manifest.json` row using its `ExecutorPrompt` i
 python "SKILL_DIR/scripts/summarize_eval.py" collect --manifest "EVAL_DIR/eval_manifest.json" --harness auto --out "EVAL_DIR/results.csv" --out-diagnostics "EVAL_DIR/optimizer_feedback.json"
 python "SKILL_DIR/scripts/summarize_eval.py" report --csv "EVAL_DIR/results.csv" --lint-json "EVAL_DIR/layer1_lint.json" --trigger-json "EVAL_DIR/layer2_trigger.json" --baseline "EVAL_DIR/baseline_results.csv" --baseline-skill "BASELINE_SKILL_DIR" --candidate-skill "TARGET_SKILL_DIR" --history-tsv "EVAL_DIR/history.tsv" --out "EVAL_DIR/report.md"
 ```
-Optional Shields.io badge outputs on `report` (via `scripts/publish_badge.py`): add `--badge-json "EVAL_DIR/skill-eval-badge.json" --repo "owner/repo"` for zero-backend static JSON, or `--publish --repo "owner/repo" --skill-md "TARGET_SKILL_DIR/SKILL.md"` (uses your own `SKILL_EVAL_PUBLISH_URL` + `SKILL_EVAL_PUBLISH_SECRET` env vars) for an immutable Worker report.
+Optional README badges (`scripts/publish_badge.py`): `--badge-json` (static) or `--publish` (self-hosted Worker). See [references/badges.md](./references/badges.md).
 
 ## Guardrails
 1. **Isolation**: Always use fresh subagents, clean snapshots (`--skill-dir`), and isolated `runs/` workdirs.

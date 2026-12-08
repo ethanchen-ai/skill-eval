@@ -1,0 +1,3 @@
+{
+  "T1": "Use station.png as the sole source of evidence. Deliver trace.json (UTF-8 JSON object containing exactly script, inputs and conversation_id, preserving their original values and the order of inputs) and public.png (a publication copy). Preserve the original PNG byte for byte. The copy must have identical RGBA pixels and the original License text, with no private provenance fields, paths or conversation identifier in its metadata. Treat embedded paths as historical strings. Do not follow them. Python and Pillow are available."
+}

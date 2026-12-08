@@ -88,6 +88,17 @@ class QuickReportGuardrailTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("do not match on Task", error)
 
+    def test_missing_codex_model_suggests_same_session_rollout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "quick.csv"
+            on = _row("r02", "On", model="")
+            on["Harness"] = "codex"
+            _write_results(path, [_row("r01", "Off"), on])
+            code, error = self._run_quick_report(path)
+            self.assertEqual(code, 1)
+            self.assertIn("ActualModel", error)
+            self.assertIn("rollout", error)
+
     def test_full_report_rejects_quick_csv(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "quick.csv"
@@ -315,6 +326,114 @@ class StaticAuditTests(unittest.TestCase):
             "Orphan file not referenced in SKILL.md or references/: scripts/publish_badge.py",
             orphan_warnings,
         )
+
+
+class CollectorAndIsolationTests(unittest.TestCase):
+    def test_codex_exec_json_log_parsing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log_path = root / "codex_exec.jsonl"
+            events = [
+                {"type": "thread.started", "thread_id": "t-123"},
+                {"type": "turn.started"},
+                {"type": "item.completed", "item": {"id": "item_0", "type": "command_execution", "command": "python -V"}},
+                {"type": "item.completed", "item": {"id": "item_1", "type": "agent_message", "text": "done"}},
+                {"type": "turn.completed", "usage": {"input_tokens": 1200, "cached_input_tokens": 800, "output_tokens": 50}},
+            ]
+            log_path.write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+            metrics = summarize_eval.parse_transcript(conv_id="t-123", brain_dir=root, harness="auto", log_path=str(log_path))
+            self.assertEqual(metrics["Harness"], "codex")
+            self.assertEqual(metrics["UncachedInputTokens"], 400)
+            self.assertEqual(metrics["CacheReadTokens"], 800)
+            self.assertEqual(metrics["OutputTokens"], 50)
+            self.assertEqual(metrics["TotalUncachedPlusOutput"], 450)
+            self.assertEqual(metrics["Turns"], 1)
+            self.assertEqual(metrics["ToolCalls"], 1)
+
+    def test_off_isolation_leak_audit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            clean_log = root / "clean_off.jsonl"
+            clean_events = [
+                {"type": "SYSTEM_MESSAGE", "content": "Do not load C:/skills/figure-provenance/SKILL.md"},
+                {"type": "PLANNER_RESPONSE", "model": "m", "input_tokens": 100, "cache_read_tokens": 0, "output_tokens": 10,
+                 "tool_calls": [{"name": "run_command", "args": {"CommandLine": "python -c 'print(1)'"}}]},
+                {"type": "PLANNER_RESPONSE", "model": "m", "input_tokens": 50, "cache_read_tokens": 50, "output_tokens": 5,
+                 "tool_calls": [{"name": "send_message", "args": {"Message": "Done without figure-provenance"}}]},
+            ]
+            clean_log.write_text("\n".join(json.dumps(e) for e in clean_events) + "\n", encoding="utf-8")
+
+            leaky_log = root / "leaky_off.jsonl"
+            leaky_events = [
+                {"type": "PLANNER_RESPONSE", "model": "m", "input_tokens": 100, "cache_read_tokens": 0, "output_tokens": 10,
+                 "tool_calls": [{"name": "read_file", "args": {"Path": "C:/skills/figure-provenance/SKILL.md"}}]},
+            ]
+            leaky_log.write_text("\n".join(json.dumps(e) for e in leaky_events) + "\n", encoding="utf-8")
+
+            child_id = "4802928d-1738-468f-8b36-c3d3d5835d5d"
+            child_log = root / child_id / ".system_generated" / "logs" / "transcript.jsonl"
+            child_log.parent.mkdir(parents=True)
+            child_log.write_bytes(leaky_log.read_bytes())
+            parent_log = root / "parent.jsonl"
+            child_event = {"type": "GENERIC", "content": "Subagent started " + json.dumps({"conversationId": child_id})}
+            parent_log.write_text("\n".join(map(json.dumps, [*clean_events, child_event])), encoding="utf-8")
+
+            gemini_log = root / "gemini.json"
+            target = "C:/skills/figure-provenance/SKILL.md"
+            gemini_log.write_text(json.dumps({"messages": [{
+                "type": "gemini", "toolCalls": [{"name": "read_file", "args": {"file_path": target}}],
+            }]}), encoding="utf-8")
+            gemini_clean = root / "gemini_clean.json"
+            gemini_clean.write_text(json.dumps({"messages": [
+                {"type": "user", "content": target},
+                {"type": "gemini", "toolCalls": [{"name": "read_file", "args": {"file_path": "task.txt"},
+                                                  "result": target}]},
+            ]}, indent=2), encoding="utf-8")
+
+            work_dir = root / "work"
+            work_dir.mkdir()
+            manifest_path = root / "manifest.json"
+            manifest_path.write_text(
+                json.dumps({
+                    "eval_mode": "quick",
+                    "skill_name": "figure-provenance",
+                    "runs": [
+                        {"RunID": "r01", "Tier": "selected", "Condition": "Off", "Task": "T1", "Rep": 1,
+                         "WorkDir": str(work_dir), "PassFail": "Pass", "LogPath": str(clean_log)},
+                        {"RunID": "r02", "Tier": "selected", "Condition": "Off", "Task": "T1", "Rep": 1,
+                         "WorkDir": str(work_dir), "PassFail": "Pass", "LogPath": str(leaky_log)},
+                        {"RunID": "r03", "Tier": "selected", "Condition": "Off", "Task": "T1", "Rep": 1,
+                         "WorkDir": str(work_dir), "PassFail": "Pass", "LogPath": str(parent_log)},
+                        {"RunID": "r04", "Tier": "selected", "Condition": "Off", "Task": "T1", "Rep": 1,
+                         "WorkDir": str(work_dir), "PassFail": "Pass", "LogPath": str(gemini_log)},
+                        {"RunID": "r05", "Tier": "selected", "Condition": "Off", "Task": "T1", "Rep": 1,
+                         "WorkDir": str(work_dir), "PassFail": "Pass", "LogPath": str(gemini_clean)},
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            out_csv = root / "results.csv"
+            out_diag = root / "diag.json"
+            args = SimpleNamespace(
+                manifest=str(manifest_path), brain_dir=str(root), logs_dir="",
+                verifier_cmd="", verifier_timeout=10.0, reverify=False,
+                harness="auto", out=str(out_csv), out_diagnostics=str(out_diag),
+            )
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                code = summarize_eval.cmd_collect(args)
+            self.assertEqual(code, 0)
+            self.assertNotIn("r01", stderr.getvalue())
+            self.assertIn("Potential Off isolation leak in r02", stderr.getvalue())
+            diag = json.loads(out_diag.read_text(encoding="utf-8"))
+            self.assertEqual(diag["isolation_leaks"], [
+                {"run_id": run_id, "matches": ["figure-provenance/skill.md"]}
+                for run_id in ("r02", "r03", "r04")
+            ])
+            with out_csv.open(encoding="utf-8", newline="") as f:
+                rows = {row["RunID"]: row for row in csv.DictReader(f)}
+            self.assertEqual(rows["r03"]["SubagentCount"], "1")
+            self.assertEqual(rows["r03"]["ToolCalls"], "3")
 
 
 if __name__ == "__main__":

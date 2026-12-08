@@ -201,6 +201,7 @@ def _parse_antigravity_recursive(
     brain_dir: Path,
     visited: Set[str],
     direct_path: Optional[Path] = None,
+    tool_inputs: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     empty = {
         "models": [],
@@ -252,6 +253,8 @@ def _parse_antigravity_recursive(
             tools += len(tcalls)
             for tc in tcalls:
                 tname = str(tc.get("name") or "")
+                if tool_inputs is not None and tname != "send_message":
+                    tool_inputs.append(f"{tname} {tc.get('args')}")
                 if tname == "write_file":
                     raw_args = str(tc.get("args") or "")
                     for ext in SCRIPT_EXTS:
@@ -266,7 +269,7 @@ def _parse_antigravity_recursive(
                         child_ids.append(cid)
 
     for cid in child_ids:
-        sub = _parse_antigravity_recursive(cid, brain_dir, visited)
+        sub = _parse_antigravity_recursive(cid, brain_dir, visited, tool_inputs=tool_inputs)
         if sub["turns"] > 0 or sub["inp"] > 0:
             subagents += 1 + sub["subagents"]
             inp += sub["inp"]
@@ -293,7 +296,7 @@ def _parse_antigravity_recursive(
     }
 
 
-def _parse_claude_code_jsonl(path: Path) -> Dict[str, Any]:
+def _parse_claude_code_jsonl(path: Path, tool_inputs: Optional[List[str]] = None) -> Dict[str, Any]:
     models: List[str] = []
     turns = tools = 0
     no_id_inp = no_id_cache = no_id_out = 0
@@ -338,6 +341,8 @@ def _parse_claude_code_jsonl(path: Path) -> Dict[str, Any]:
             if isinstance(content, list):
                 for block in content:
                     if isinstance(block, dict) and block.get("type") == "tool_use":
+                        if tool_inputs is not None:
+                            tool_inputs.append(f"{block.get('name')} {block.get('input')}")
                         tool_id = str(block.get("id") or "").strip()
                         if tool_id:
                             if tool_id in seen_tool_ids:
@@ -368,7 +373,7 @@ def _parse_claude_code_jsonl(path: Path) -> Dict[str, Any]:
     }
 
 
-def _parse_codex_jsonl(path: Path) -> Dict[str, Any]:
+def _parse_codex_jsonl(path: Path, tool_inputs: Optional[List[str]] = None) -> Dict[str, Any]:
     models: List[str] = []
     inp = cache = out = tools = turns = 0
     cum_inp = cum_cache = cum_out = 0
@@ -409,8 +414,27 @@ def _parse_codex_jsonl(path: Path) -> Dict[str, Any]:
                 inp += max(0, raw_in - c_tok)
                 cache += c_tok
                 out += int(last_u.get("output_tokens") or 0)
+        elif ptype == "turn.completed":
+            usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else obj.get("usage")
+            if isinstance(usage, dict):
+                raw_in = int(usage.get("input_tokens") or 0)
+                c_tok = int(usage.get("cached_input_tokens") or 0)
+                inp += max(0, raw_in - c_tok)
+                cache += c_tok
+                out += int(usage.get("output_tokens") or 0)
+        elif ptype == "item.completed":
+            item_obj = payload.get("item") if isinstance(payload.get("item"), dict) else {}
+            itype = str(item_obj.get("type") or "")
+            if itype == "command_execution":
+                tools += 1
+                if tool_inputs is not None:
+                    tool_inputs.append(str(item_obj.get("command") or ""))
+            elif itype == "agent_message":
+                turns += 1
         elif ptype in {"function_call", "custom_tool_call", "tool_call"}:
             tools += 1
+            if tool_inputs is not None:
+                tool_inputs.append(str(payload.get("arguments") or payload.get("input") or ""))
         elif ptype == "agent_message" or (obj.get("type") == "response_item" and payload.get("role") == "assistant"):
             turns += 1
 
@@ -429,7 +453,7 @@ def _parse_codex_jsonl(path: Path) -> Dict[str, Any]:
     }
 
 
-def _parse_gemini_cli_json(path: Path) -> Dict[str, Any]:
+def _parse_gemini_cli_json(path: Path, tool_inputs: Optional[List[str]] = None) -> Dict[str, Any]:
     models: List[str] = []
     inp = cache = out = tools = turns = 0
     ts: List[datetime] = []
@@ -457,7 +481,12 @@ def _parse_gemini_cli_json(path: Path) -> Dict[str, Any]:
                 inp += max(0, raw_in - c_tok)
                 cache += c_tok
                 out += int(tok.get("output") or 0) + int(tok.get("thoughts") or 0)
-            tools += len(msg.get("toolCalls") or [])
+            calls = msg.get("toolCalls") or []
+            tools += len(calls)
+            if tool_inputs is not None:
+                for call in calls:
+                    if isinstance(call, dict):
+                        tool_inputs.append(f"{call.get('name')} {call.get('args')}")
 
     return {
         "models": models,
@@ -477,14 +506,20 @@ def _detect_harness(path: Path) -> str:
         head = _read_text_safe(path)[:2000]
         if '"messages"' in head:
             return "gemini-cli"
-    for line in _read_text_safe(path).splitlines()[:25]:
+    for line in _read_text_safe(path).splitlines()[:50]:
         if not line.strip():
             continue
         if '"PLANNER_RESPONSE"' in line:
             return "antigravity"
         if '"cache_read_input_tokens"' in line or '"message"' in line and '"usage"' in line:
             return "claude-code"
-        if '"token_count"' in line or '"turn_context"' in line:
+        if (
+            '"token_count"' in line
+            or '"turn_context"' in line
+            or '"thread.started"' in line
+            or '"turn.completed"' in line
+            or '"cached_input_tokens"' in line
+        ):
             return "codex"
     return "antigravity"
 
@@ -495,6 +530,7 @@ def parse_transcript(
     harness: str = "auto",
     log_path: str = "",
     logs_dir: Optional[Path] = None,
+    tool_inputs: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     empty = {
         "ActualModel": "",
@@ -506,6 +542,7 @@ def parse_transcript(
         "WallTimeSec": 0.0,
         "Turns": 0,
         "ToolCalls": 0,
+        "ConvID": "",
         "SubagentCount": 0,
         "_ad_hoc_scripts": [],
     }
@@ -533,21 +570,20 @@ def parse_transcript(
         return empty
 
     effective_harness = _detect_harness(target_file) if harness == "auto" else harness
-    if effective_harness == "antigravity":
+    if effective_harness == "claude-code":
+        parsed = _parse_claude_code_jsonl(target_file, tool_inputs)
+    elif effective_harness == "codex":
+        parsed = _parse_codex_jsonl(target_file, tool_inputs)
+    elif effective_harness == "gemini-cli":
+        parsed = _parse_gemini_cli_json(target_file, tool_inputs)
+    else:
         parsed = _parse_antigravity_recursive(
             conv_id or target_file.stem,
             brain_dir,
             set(),
             direct_path=target_file,
+            tool_inputs=tool_inputs,
         )
-    elif effective_harness == "claude-code":
-        parsed = _parse_claude_code_jsonl(target_file)
-    elif effective_harness == "codex":
-        parsed = _parse_codex_jsonl(target_file)
-    elif effective_harness == "gemini-cli":
-        parsed = _parse_gemini_cli_json(target_file)
-    else:
-        parsed = _parse_antigravity_recursive(conv_id or target_file.stem, brain_dir, set(), direct_path=target_file)
 
     ts = parsed["ts"]
     dur = round((max(ts) - min(ts)).total_seconds(), 1) if len(ts) >= 2 else 0.0
@@ -564,6 +600,45 @@ def parse_transcript(
         "SubagentCount": parsed["subagents"],
         "_ad_hoc_scripts": parsed["ad_hoc_scripts"],
     }
+
+
+def _audit_off_skill_leak(
+    tool_inputs: List[str],
+    skill_name: str,
+    snapshot_dir: str,
+) -> List[str]:
+    """Inspect only tool-call arguments in an Off run for accidental reads/invocations of the target skill."""
+    sname = skill_name.strip().lower()
+    if not sname and not snapshot_dir:
+        return []
+
+    path_markers: List[str] = []
+    if sname:
+        path_markers.extend([
+            f"{sname}/skill.md",
+            f"skills/{sname}",
+            f"skill_snapshot/{sname}",
+        ])
+    script_names: List[str] = []
+    if snapshot_dir:
+        sdir = Path(snapshot_dir) / "scripts"
+        if sdir.is_dir():
+            for child in sorted(sdir.iterdir()):
+                if child.is_file() and child.suffix.lower() in {".py", ".sh", ".ps1", ".js", ".ts"}:
+                    script_names.append(child.name.lower())
+
+    if not path_markers and not script_names:
+        return []
+
+    leaks: List[str] = []
+    for raw_text in tool_inputs:
+        norm = raw_text.replace("\\\\", "/").replace("\\", "/").lower()
+        matched = next((m for m in path_markers if m in norm), "")
+        if not matched:
+            matched = next((sn for sn in script_names if sn in norm), "")
+        if matched and matched not in leaks:
+            leaks.append(matched)
+    return leaks
 
 
 def _semanticize_failure(raw_reason: str) -> str:
@@ -590,6 +665,7 @@ def cmd_collect(args: argparse.Namespace) -> int:
     rows: List[Dict[str, Any]] = []
     ad_hoc_by_task: Dict[str, List[str]] = defaultdict(list)
     semantic_failures: List[Dict[str, str]] = []
+    isolation_leaks: List[Dict[str, Any]] = []
     verifier_err_shown = 0
 
     for item in manifest.get("runs", []):
@@ -646,15 +722,29 @@ def cmd_collect(args: argparse.Namespace) -> int:
             else:
                 fail_reason = ""
 
+        tool_inputs = [] if item.get("Condition", "").lower() == "off" else None
         metrics = parse_transcript(
             conv_id=item.get("ConvID", ""),
             brain_dir=brain_dir,
             harness=args.harness,
             log_path=item.get("LogPath", ""),
             logs_dir=logs_dir,
+            tool_inputs=tool_inputs,
         )
         if item.get("Condition", "").lower() == "on" and metrics["_ad_hoc_scripts"]:
             ad_hoc_by_task[f"{item['Tier']}/{item['Task']}"].extend(metrics["_ad_hoc_scripts"])
+        if tool_inputs:
+            leaks = _audit_off_skill_leak(
+                tool_inputs,
+                str(manifest.get("skill_name") or ""),
+                str(manifest.get("skill_snapshot_dir") or ""),
+            )
+            if leaks:
+                print(
+                    f"[WARN] Potential Off isolation leak in {item['RunID']}: {', '.join(leaks)}",
+                    file=sys.stderr,
+                )
+                isolation_leaks.append({"run_id": item["RunID"], "matches": leaks})
         if str(passed).strip().lower() == "fail" and fail_reason:
             semantic_failures.append({
                 "run_id": item["RunID"],
@@ -705,6 +795,7 @@ def cmd_collect(args: argparse.Namespace) -> int:
             "runs_collected": len(rows),
             "script_bundling_hints": bundling_hints,
             "semantic_failures": semantic_failures,
+            "isolation_leaks": isolation_leaks,
         }
         dpath = Path(args.out_diagnostics).resolve()
         dpath.parent.mkdir(parents=True, exist_ok=True)
@@ -1816,8 +1907,12 @@ def cmd_quick_report(args: argparse.Namespace) -> int:
         return 1
     off_identity = next(row for row in raw_rows if str(row.get("Condition", "")).strip().lower() == "off")
     on_identity = next(row for row in raw_rows if str(row.get("Condition", "")).strip().lower() == "on")
-    if not str(off_identity.get("ActualModel", "")).strip():
-        print("[ERROR] ActualModel is missing; the Off/On model match cannot be verified.", file=sys.stderr)
+    missing_model = [row for row in raw_rows if not (row.get("ActualModel") or "").strip()]
+    if missing_model:
+        message = "[ERROR] ActualModel is missing. The Off/On model match cannot be verified."
+        if any(row.get("Harness") == "codex" for row in missing_model):
+            message += " Set each affected run's LogPath to its native Codex rollout JSONL and rerun collect."
+        print(message, file=sys.stderr)
         return 1
     for key in ("Tier", "ActualModel", "Task", "Rep"):
         off_value = str(off_identity.get(key, "")).strip().lower()

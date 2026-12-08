@@ -17,6 +17,8 @@ Quick score **2/2**. Both outputs passed and Skill On used **9.1% fewer tokens**
 
 ## Evaluate a skill with real sessions
 
+For a fixed PNG provenance task that can be run in both Codex and Antigravity, see the [figure-provenance example](../examples/figure-provenance/README.md).
+
 1. Replace `/path/to/skill` with the target skill directory. Choose an unused output directory such as `eval_out/live-quick`. The commands below use the sample sorting task to illustrate the workflow. For your own task, supply a prompt keyed by `T1`, inputs under `template/T1/`, and a verifier that checks the output and returns exit code 0 on success.
 
    ```sh
@@ -25,7 +27,8 @@ Quick score **2/2**. Both outputs passed and Skill On used **9.1% fewer tokens**
    ```
 
 2. Open `eval_out/live-quick/eval_manifest.json`. For each run, start a fresh session in its `WorkDir` and submit its `ExecutorPrompt`. Use the same actual model and settings. Keep the target skill disabled or unavailable for Off and make the manifest's skill snapshot available for On. If your agent loads skills automatically, confirm Off cannot load the target. If you cannot verify isolation, pass `--invalid-comparison "Could not isolate the target skill"` to `quick-report`.
-3. Add the absolute path of each saved session log to that run's `LogPath` in the manifest. The collector reads Antigravity, Claude Code, Codex, and Gemini CLI logs. For Antigravity you can set `ConvID` instead if the collector can locate its brain directory. Antigravity's `run_workflow` can dispatch Full trials. Manual sessions work with any supported log format.
+3. Set each run's `LogPath` to its saved session log. For Codex Quick scoring, use the native rollout JSONL containing the model and token usage. `collect` also accepts `codex exec --json` for token accounting. If `ActualModel` is missing, point `LogPath` to the same session's rollout and rerun `collect`. The collector also supports Claude Code, Gemini CLI and Antigravity (`transcript.jsonl`). On Antigravity, `ConvID` alone works when the brain directory is available. For Quick runs via `invoke_subagent`, record the returned ID and transcript path. Antigravity's `run_workflow` can dispatch Full trials.
+   Review Off warnings for possible target-skill access. The check includes Gemini CLI tool-call arguments and Antigravity child sessions included in the run's token totals.
 
    ```sh
    python scripts/summarize_eval.py collect --manifest eval_out/live-quick/eval_manifest.json --harness auto --reverify --out eval_out/live-quick/quick_results.csv
@@ -61,7 +64,8 @@ Quick 評分 **2/2**。關閉 Skill 與開啟 Skill 兩次執行的輸出均通�
    ```
 
 2. 打開產出的評測清單（`eval_manifest.json`），在每筆執行紀錄指定的 `WorkDir` 目錄內，各開啟一個全新對話／執行環境並送出對應的 `ExecutorPrompt`。兩次測試必須使用相同模型與設定：關閉組（Off）必須確保無法載入目標 Skill，開啟組（On）則使用清單指定的 Skill 快照。若無法確認兩組之間完全隔離，請在產生報告時傳入 `--invalid-comparison "無法隔離目標 Skill"`，報告會標記為 `Inconclusive`。
-3. 執行完成後，將兩份本機對話紀錄檔的絕對路徑分別填入評測清單中對應的 `LogPath` 欄位，再執行 `collect` 收集數據與 `quick-report` 產出報告（支援 Antigravity、Claude Code、Codex 與 Gemini CLI 的紀錄格式；Antigravity 若可定位 brain 目錄，也可改填 `ConvID`）。
+3. 將各次對話紀錄的絕對路徑填入對應的 `LogPath`。Codex Quick 評分請使用含模型名稱與 token 用量的原生 rollout JSONL。`collect` 也能從 `codex exec --json` 統計 token；若缺少 `ActualModel`，將 `LogPath` 改為同一次對話的 rollout，再執行 `collect`。收集器也支援 Claude Code、Gemini CLI 與 Antigravity（`transcript.jsonl`）。Antigravity 若可定位 brain 目錄，只填 `ConvID` 即可；若透過 `invoke_subagent` 執行 Quick，可記下回傳的 ID 與紀錄路徑。
+   檢查 Off 組疑似存取目標技能的警告。稽核範圍包含 Gemini CLI 的工具呼叫參數，以及已計入該次 token 總數的 Antigravity 子對話。
 
    ```sh
    python scripts/summarize_eval.py collect --manifest eval_out/live-quick/eval_manifest.json --harness auto --reverify --out eval_out/live-quick/quick_results.csv

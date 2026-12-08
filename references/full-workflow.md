@@ -1,8 +1,10 @@
 # Full evaluation workflow
 
-Use the shared setup in SKILL.md. Lead the final response with the 0-10 score, grade, evidence level, and a one-sentence verdict.
+Use the shared setup in SKILL.md. Lead the final response with the 0-10 score, grade, evidence level, and a one-sentence verdict. Whenever the report references task IDs (such as `T1`, `T2`), define each task ID upfront (its input and goal) before showing tables or scores.
 
-If the user did not supply triggers, task inputs, and acceptance criteria, stop and reply: `Please provide the required evaluation data for the skill; this skill only calculates scores.` Before running Layer 2/3 model trials, list the **Inputs** (files/materials), **Tasks** (exact prompts/actions), and **Acceptance Criteria** (how Pass/Fail is verified), and wait for the user to confirm before starting.
+**Gate — Require User-Supplied Data & Confirmation**:
+- **If missing**: If the user did not supply triggers and task inputs/prompts, stop immediately and reply: `Please provide the required evaluation data for the skill; this skill only calculates scores.`
+- **Before running**: List the **Inputs** (files/materials), **Tasks** (exact prompts/actions), and **Acceptance Criteria** (if omitted by the user, propose concrete pass/fail criteria for confirmation), and wait for the user to confirm before creating `EVAL_DIR` or running commands.
 
 1. **Layer 1 (`E0`)**: `python "SKILL_DIR/scripts/validate_skill.py" "TARGET_SKILL_DIR" --out "EVAL_DIR/layer1_lint.json" --out-md "EVAL_DIR/audit_report.md"`
 2. **Layer 2 (`E1`)**:

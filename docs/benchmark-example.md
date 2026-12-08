@@ -3,7 +3,9 @@
 Tested locally on **Gemini** via Antigravity (`2` models × `2` tasks × `Off/On` × `3` trials = `24` runs):
 
 - **Models**: `flash_lite` (lightweight) vs. `pro` (frontier)
-- **Tasks**: `T1` & `T2` (`figure-provenance` tasks 1 & 2)
+- **Task definitions**:
+  - `T1` (**Stamp**): Embed reproducible provenance metadata (source script, inputs, commit) into a generated figure.
+  - `T2` (**Strip**): Losslessly strip local provenance metadata from a figure before publication without degrading the image (e.g., avoiding lossy JPEG re-save).
 
 > **Score**: **10.0 / 10.0** (Grade **A**) · **Payback**: `SKILL.md` costs `~1,011 tokens`, saving a median of **18,840 tokens/run** (**18.6x payback**)
 

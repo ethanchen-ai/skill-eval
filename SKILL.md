@@ -22,11 +22,13 @@ Use Quick by default. Run the [Full workflow](./references/full-workflow.md) onl
 
 ## Quick Evaluation Workflow (Default)
 
-1. **Static Audit (no LLM call)**:
+1. **Gate — Require User-Supplied Data & Confirmation**: Do not invent or auto-select tasks from the skill's examples or purpose.
+   - **If missing**: If the user did not provide the task prompt and required input data/files, stop immediately and reply: `Please provide the required evaluation data for the skill; this skill only calculates scores.`
+   - **Before running**: List the **Inputs** (files/materials), **Task** (exact prompt/action), and **Acceptance Criteria** (if omitted by the user, propose concrete pass/fail criteria — or mark as `unverified` if they only want token comparison), and wait for the user to confirm before creating `EVAL_DIR` or running commands.
+2. **Static Audit (no LLM call)**:
    ```powershell
    python "SKILL_DIR/scripts/validate_skill.py" "TARGET_SKILL_DIR" --out "EVAL_DIR/layer1_lint.json"
    ```
-2. **Require User-Supplied Evaluation Data**: Do not invent or auto-select tasks from the skill's examples or purpose. If the user only asks to evaluate a skill (e.g., "Evaluate X") without providing the task prompt, required input data/files, and acceptance criteria, stop before running `prepare_eval.py` and reply: `Please provide the required evaluation data for the skill; this skill only calculates scores.` Before preparing or running the evaluation, list the **Inputs** (files/materials), **Task** (exact prompt/action), and **Acceptance Criteria** (how Pass/Fail is verified), and wait for the user to confirm before starting.
 3. **Prepare and run Off vs. On (2 isolated runs total)**. Put task inputs and `verify.py` in `EVAL_DIR/template/T1/`. Map `T1` to the exact task prompt in `EVAL_DIR/prompts.json`. Omit `--verifier-cmd` if no deterministic verifier is available.
    ```powershell
    python "SKILL_DIR/scripts/prepare_eval.py" init-runs --mode quick --template "EVAL_DIR/template" --prompts-json "EVAL_DIR/prompts.json" --skill-dir "TARGET_SKILL_DIR" --out-dir "EVAL_DIR" --models selected --tasks T1 --verifier-cmd "python verify.py"
@@ -39,6 +41,6 @@ Use Quick by default. Run the [Full workflow](./references/full-workflow.md) onl
    ```
 5. **Conditional Feedback**: Report deterministic results first. Only request extra LLM diagnosis if the user asks, `Skill On` fails, or `Skill On` uses ≥ 5% more tokens without quality gain.
 
-Report `Overall` and `Quick Score` first (0–2 or Inconclusive), followed by the observed Off/On outcomes and uncached input plus output tokens. Report cache reads separately. Keep Quick conclusions scoped to this task. Reserve 10-point scores and badges for complete Full evaluations.
+Report `Overall` and `Quick Score` first (0–2 or Inconclusive), followed by the observed Off/On outcomes and uncached input plus output tokens. Report cache reads separately. Whenever the report references task IDs (such as `T1`, `T2`), define each task ID upfront (its input and goal) before showing tables or scores. Keep Quick conclusions scoped to this task. Reserve 10-point scores and badges for complete Full evaluations.
 
 [Scoring rules](./references/modes.md) · [Methodology](./references/eval-methodology.md) · [方法論](./references/eval-methodology.zh-TW.md) · [Badges](./references/badges.md) · [徽章](./references/badges.zh-TW.md)

@@ -38,36 +38,36 @@ For the Full command sequence, see [Full evaluation workflow](../references/full
 
 ## 繁體中文
 
-在專案根目錄執行 `python examples/quick/replay.py`。範例會建立 Off 和 On 工作目錄，以驗收程式檢查排序結果，並收集合成的 Gemini CLI 日誌。範例不用呼叫模型，預期輸出 `IMPROVED`、`2/2`，Token 減少 9.1%。
+在專案根目錄執行 `python examples/quick/replay.py`。這個範例會建立關閉 Skill（Off）與開啟 Skill（On）兩個隔離工作目錄，用驗收腳本檢查排序結果，並讀取預先錄製的 Gemini CLI 模擬紀錄（完全離線、不消耗模型額度）。預期輸出為 `IMPROVED`、`2/2`，且 Token 用量減少 9.1%。
 
 ### 範例報告
 
-| 合成日誌回放 | 關閉 Skill | 開啟 Skill |
+| 離線模擬回放（排序去重任務） | 關閉 Skill | 開啟 Skill |
 | --- | ---: | ---: |
-| 輸出已排序且無重複 | 通過 | 通過 |
+| 輸出結果已排序且無重複 | 通過 | 通過 |
 | 未快取輸入＋輸出 Token | 1,100 | 1,000 |
 
-Quick 評分 **2/2**。兩份輸出均通過驗收，開啟 Skill 後少用 **9.1% Token**。
+Quick 評分 **2/2**。關閉 Skill 與開啟 Skill 兩次執行的輸出均通過驗收，且開啟 Skill 後少用了 **9.1% Token**。
 
 ### 手動執行評測
 
-從專案根目錄依序執行下列步驟。
+若想不透過 Agent 自動調度、自行在終端機跑一次 Quick 評測，請從專案根目錄依序執行下列步驟：
 
-1. 把 `/path/to/skill` 換成目標 Skill 路徑，選擇新的輸出目錄。若改測自己的任務，在提示詞 JSON 中以 `T1` 為鍵，將任務輸入放在 `template/T1/`，並提供成功時回傳 0 的驗收程式。
+1. 把 `/path/to/skill` 換成目標 Skill 的路徑，並指定一個尚未存在的輸出目錄（例如 `eval_out/live-quick`）。若要改測自己的任務，請在提示詞設定檔（`prompts.json`）中，用 `T1` 作為這道測試題的代號並寫入任務指令，將任務所需的輸入檔放在 `template/T1/`，同時放一份成功時回傳結束碼 `0` 的驗收腳本 `verify.py`。
 
    ```sh
    python scripts/validate_skill.py /path/to/skill --out eval_out/live-quick/lint.json
    python scripts/prepare_eval.py init-runs --mode quick --template examples/quick/template --prompts-json examples/quick/prompts.json --skill-dir /path/to/skill --out-dir eval_out/live-quick --models selected --tasks T1 --verifier-cmd "python verify.py"
    ```
 
-2. 根據 `eval_manifest.json`，在每筆 `WorkDir` 開啟全新工作階段並送出 `ExecutorPrompt`。使用相同模型和設定。Off 必須停用目標 Skill，On 則使用清單指定的 Skill 快照。無法確認隔離時，將原因傳給 `quick-report --invalid-comparison`，結果會標記為 `Inconclusive`。
-3. 將兩份本機日誌的絕對路徑分別填入清單的 `LogPath`，再執行 `collect` 和 `quick-report`。支援 Antigravity、Claude Code、Codex 和 Gemini CLI 的日誌。Antigravity 若可定位 brain 目錄，也可用 `ConvID` 收集日誌。
+2. 打開產出的評測清單（`eval_manifest.json`），在每筆執行紀錄指定的 `WorkDir` 目錄內，各開啟一個全新對話／執行環境並送出對應的 `ExecutorPrompt`。兩次測試必須使用相同模型與設定：關閉組（Off）必須確保無法載入目標 Skill，開啟組（On）則使用清單指定的 Skill 快照。若無法確認兩組之間完全隔離，請在產生報告時傳入 `--invalid-comparison "無法隔離目標 Skill"`，報告會標記為 `Inconclusive`。
+3. 執行完成後，將兩份本機對話紀錄檔的絕對路徑分別填入評測清單中對應的 `LogPath` 欄位，再執行 `collect` 收集數據與 `quick-report` 產出報告（支援 Antigravity、Claude Code、Codex 與 Gemini CLI 的紀錄格式；Antigravity 若可定位 brain 目錄，也可改填 `ConvID`）。
 
    ```sh
    python scripts/summarize_eval.py collect --manifest eval_out/live-quick/eval_manifest.json --harness auto --reverify --out eval_out/live-quick/quick_results.csv
    python scripts/summarize_eval.py quick-report --csv eval_out/live-quick/quick_results.csv --lint-json eval_out/live-quick/lint.json --out eval_out/live-quick/quick_report.md
    ```
 
-4. 若沒有可重複執行的驗收程式，省略 `--verifier-cmd` 並加上 `quick-report --quality-verdict unverified`。重用輸出目錄時，只有在確定要替換 `runs/`、`skill_snapshot/` 和 `eval_manifest.json` 時才使用 `--force`。
+4. 若沒有自動化驗收腳本，請在執行 `prepare_eval.py` 時省略 `--verifier-cmd`，並在執行 `quick-report` 時加上 `--quality-verdict unverified`。若要重複使用同一個輸出目錄，只有在確定要覆寫裡面的 `runs/`、`skill_snapshot/` 和 `eval_manifest.json` 時才加上 `--force`。
 
 [Full 評測流程（英文）](../references/full-workflow.md) · [評測方法論](../references/eval-methodology.zh-TW.md) · [實測結果](./benchmark-example.zh-TW.md)

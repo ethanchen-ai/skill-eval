@@ -1233,6 +1233,28 @@ def _handle_badge_outputs(
     return 0
 
 
+def _load_task_prompts(prompts_json_arg: str, csv_path: Optional[Path]) -> Dict[str, str]:
+    """Load task ID -> prompt definitions from --prompts-json or a sibling prompts.json."""
+    target: Optional[Path] = Path(prompts_json_arg).resolve() if prompts_json_arg else None
+    if target is None and csv_path is not None:
+        sibling = csv_path.parent / "prompts.json"
+        if sibling.is_file():
+            target = sibling
+    if target is None or not target.is_file():
+        return {}
+    try:
+        data = json.loads(_read_text_safe(target))
+    except (OSError, json.JSONDecodeError, ValueError, TypeError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {
+        str(k).strip(): str(v).strip()
+        for k, v in data.items()
+        if str(k).strip() and isinstance(v, str) and v.strip()
+    }
+
+
 def cmd_report(args: argparse.Namespace) -> int:
     csv_path = Path(args.csv).resolve() if args.csv else None
     if csv_path and not csv_path.is_file():
@@ -1254,6 +1276,7 @@ def cmd_report(args: argparse.Namespace) -> int:
 
     lint_data = json.loads(_read_text_safe(Path(args.lint_json))) if args.lint_json else None
     trigger_data = json.loads(_read_text_safe(Path(args.trigger_json))) if args.trigger_json else None
+    task_prompts = _load_task_prompts(getattr(args, "prompts_json", ""), csv_path)
     summary = _summarize_csv(csv_path) if csv_path else None
     cur_prov = _extract_csv_provenance(csv_path) if csv_path else {
         "actual_models": [], "harnesses": [], "models_by_cell": {}, "harnesses_by_cell": {}
@@ -1325,6 +1348,14 @@ def cmd_report(args: argparse.Namespace) -> int:
         lines.extend([
             "",
             f"Source: `{csv_path.name}`",
+        ])
+        task_ids = sorted({task for (_, task) in tiers_tasks})
+        if any(tid in task_prompts for tid in task_ids):
+            lines.extend(["", "### Task Definitions", ""])
+            for tid in task_ids:
+                desc = task_prompts.get(tid, "(definition not provided)")
+                lines.append(f"- **{tid}**: {desc}")
+        lines.extend([
             "",
             "## 1. Per-Condition Metrics (Median with Min-Max)",
             "",
@@ -1805,6 +1836,8 @@ def cmd_quick_report(args: argparse.Namespace) -> int:
             on_row = _parse_quick_row(r)
 
     lint_data = json.loads(_read_text_safe(Path(args.lint_json))) if args.lint_json else None
+    task_prompts = _load_task_prompts(getattr(args, "prompts_json", ""), csv_path)
+    task_id = str(off_identity.get("Task", "")).strip()
     quick = compute_quick_score(
         off=off_row,
         on=on_row,
@@ -1873,12 +1906,16 @@ def cmd_quick_report(args: argparse.Namespace) -> int:
         for obs in quick["observations"]:
             lines.append(f"- {obs}")
 
-    lines.extend([
+    scope_lines = [
         "",
         "**Evaluation Scope:**",
         "",
         "- Mode: Quick",
         f"- Model: {model_label}",
+    ]
+    if task_id in task_prompts:
+        scope_lines.append(f"- Task ({task_id}): {task_prompts[task_id]}")
+    scope_lines.extend([
         "- Tasks: 1",
         f"- Runs: {len(raw_rows)}",
         "- Repetitions: 1",
@@ -1888,6 +1925,7 @@ def cmd_quick_report(args: argparse.Namespace) -> int:
         "",
         "This result demonstrates performance on the tested task only. It does not establish cross-task reliability, trigger-routing accuracy, or cross-model generalizability, and token changes do not directly represent equivalent financial savings.",
     ])
+    lines.extend(scope_lines)
 
     md = "\n".join(lines) + "\n"
     if args.out:
@@ -1949,6 +1987,7 @@ def main() -> int:
     p_qrep = sub.add_parser("quick-report", help="Generate concise 0-2 Quick Evaluation report from 1 Off + 1 On run")
     p_qrep.add_argument("--csv", required=True, help="Path to results.csv (1 Off + 1 On run)")
     p_qrep.add_argument("--lint-json", default="", help="Optional Layer 1 validate_skill.py --json output")
+    p_qrep.add_argument("--prompts-json", default="", help="Optional prompts.json defining task IDs (auto-loads sibling prompts.json if present)")
     p_qrep.add_argument("--out", default="", help="Optional output Markdown report path (e.g. quick_report.md)")
     p_qrep.add_argument("--out-json", default="", help="Optional output JSON summary path")
     p_qrep.add_argument("--json", action="store_true", help="Print JSON summary to stdout")
@@ -1961,6 +2000,7 @@ def main() -> int:
     p_rep.add_argument("--csv", default="", help="Path to results.csv (Layer 3)")
     p_rep.add_argument("--lint-json", default="", help="Optional Layer 1 validate_skill.py --json output")
     p_rep.add_argument("--trigger-json", default="", help="Optional Layer 2 score-triggers --out JSON")
+    p_rep.add_argument("--prompts-json", default="", help="Optional prompts.json defining task IDs (auto-loads sibling prompts.json if present)")
     p_rep.add_argument("--out", default="", help="Optional output Markdown report path")
     p_rep.add_argument("--baseline", default="", help="Optional baseline results.csv for Ratchet gate")
     p_rep.add_argument("--max-token-regression", type=float, default=0.20, help="Max allowed token increase ratio (default: 0.20)")

@@ -171,6 +171,60 @@ class QuickReportGuardrailTests(unittest.TestCase):
             payload = publish_badge.build_eval_payload(path, "owner/repo", "skill")
             self.assertEqual(payload["total_tasks"], 4)
 
+    def test_reports_include_task_definitions_from_prompts_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            quick_csv = root / "quick.csv"
+            _write_results(quick_csv, [_row("r01", "Off"), _row("r02", "On")])
+            (root / "prompts.json").write_text(
+                json.dumps({
+                    "T1": "Embed provenance into signal.png.",
+                    "T2": "Strip provenance from signal.png.",
+                }),
+                encoding="utf-8",
+            )
+            quick_out = root / "quick_report.md"
+            qargs = SimpleNamespace(
+                csv=str(quick_csv), lint_json="", noise_threshold=5.0,
+                quality_verdict="equivalent", invalid_comparison="",
+                out=str(quick_out), out_json="", json=False,
+            )
+            self.assertEqual(summarize_eval.cmd_quick_report(qargs), 0)
+            self.assertIn("- Task (T1): Embed provenance into signal.png.", quick_out.read_text(encoding="utf-8"))
+
+            full_csv = root / "full.csv"
+            rows = []
+            for tier in ("lite", "pro"):
+                for task in ("T1", "T2"):
+                    for condition in ("Off", "On"):
+                        for rep in (1, 2, 3):
+                            row = _row(
+                                f"{tier}-{task}-{condition}-{rep}", condition,
+                                task=task, tier=tier, model=tier,
+                            )
+                            row["EvalMode"] = "full"
+                            row["Rep"] = str(rep)
+                            row["ToolCalls"] = "3"
+                            rows.append(row)
+            with full_csv.open("w", newline="", encoding="utf-8") as f:
+                writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+                writer.writeheader()
+                writer.writerows(rows)
+            full_out = root / "report.md"
+            fargs = SimpleNamespace(
+                csv=str(full_csv), lint_json="", trigger_json="", prompts_json="",
+                out=str(full_out), baseline="", max_token_regression=0.20,
+                baseline_skill="", candidate_skill="", max_skill_growth=0.10,
+                history_tsv="", tier_order="", badge_json="", publish=False,
+                publish_url="", repo="", skill_name="", skill_md="",
+                badge_tier="", badge_style="", badge_branch="main",
+            )
+            self.assertEqual(summarize_eval.cmd_report(fargs), 0)
+            report_text = full_out.read_text(encoding="utf-8")
+            self.assertIn("### Task Definitions", report_text)
+            self.assertIn("- **T1**: Embed provenance into signal.png.", report_text)
+            self.assertIn("- **T2**: Strip provenance from signal.png.", report_text)
+
 
 class PreparationSafetyTests(unittest.TestCase):
     def test_existing_run_data_requires_force_and_is_preserved(self):
